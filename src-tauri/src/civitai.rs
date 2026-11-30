@@ -344,7 +344,7 @@ impl Civitai {
             "modelId": m["id"].as_i64().unwrap_or(model_id),
             "versionId": vid,
             "version_name": v.get("name").cloned().unwrap_or(Value::Null),
-            "title": m["name"].cloned().unwrap_or(Value::Null),
+            "title": m.get("name").cloned().unwrap_or(Value::Null),
             "type": m.get("type").cloned().unwrap_or(Value::Null),
             "nsfw": m.get("nsfw").cloned().unwrap_or(Value::Null),
             "base_model": v.get("baseModel").cloned().unwrap_or(Value::Null),
@@ -354,7 +354,7 @@ impl Civitai {
             "cover": cover,
             "cover_nsfw": cover_nsfw,
             "url": url,
-            "creator": m["creator"]["username"].cloned().unwrap_or(Value::Null),
+            "creator": m.get("creator").and_then(|c| c.get("username")).cloned().unwrap_or(Value::Null),
         }))
     }
 
