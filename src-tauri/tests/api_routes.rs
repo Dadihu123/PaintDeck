@@ -275,6 +275,25 @@ async fn h3_video_engine_setting() {
 }
 
 /// 測試站的資料根目錄（station() 用的那個）
+/// 測試自己另開連線改資料時，Windows runner 上偶發 `database is locked`（防毒／檔案索引掃到 .db，
+/// 或伺服器正寫入）。這種鎖是短暫的，等一下重試就會過——不是程式邏輯錯誤，
+/// 所以不要在測試裡當成失敗（upstream 的 CI 也一直紅在這裡）。
+fn retry_busy<T>(mut f: impl FnMut() -> rusqlite::Result<T>) -> T {
+    let mut last = String::new();
+    for _ in 0..60 {
+        match f() {
+            Ok(v) => return v,
+            Err(e) => {
+                let busy = matches!(&e, rusqlite::Error::SqliteFailure(x, _) if x.code == rusqlite::ErrorCode::DatabaseBusy);
+                if !busy { panic!("{e}") }
+                last = e.to_string();
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+    }
+    panic!("資料庫一直忙碌（重試 6 秒）：{last}")
+}
+
 fn route_root(name: &str) -> PathBuf {
     std::env::temp_dir().join("anima_route_test").join(name)
 }
@@ -553,8 +572,8 @@ async fn asset_partial_updates_keep_character_identity() {
     // 舊匯入資料沒 cid 時，導演台已經用 lib<id>，第一次更新也不能換號。
     let con = rusqlite::Connection::open(route_root("asset_cid_safe").join("data/anima.db")).unwrap();
     // 伺服器可能正持有寫鎖：預設 busy_timeout=0 會立刻回 database is locked（CI 上很常見）
-    con.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
-    con.execute("UPDATE prompt_lib SET data='{}' WHERE id=?", [id]).unwrap();
+    con.busy_timeout(std::time::Duration::from_secs(1)).unwrap();
+    retry_busy(|| con.execute("UPDATE prompt_lib SET data='{}' WHERE id=?", [id]));
     let (_, row) = post(&base, "/api/lib", json!({"id":id,"fav":true})).await;
     assert_eq!(row["data"]["cid"], format!("lib{id}"));
 }
@@ -566,8 +585,8 @@ async fn asset_thumbnail_db_failure_rolls_back_data_and_copy() {
     image::RgbImage::new(4, 3).save(root.join("comfy/input/a.png")).unwrap();
     let id = new_asset(&base, "prop", "db failure").await;
     let con = rusqlite::Connection::open(root.join("data/anima.db")).unwrap();
-    con.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
-    con.execute_batch("CREATE TRIGGER fail_thumb BEFORE UPDATE OF thumb ON prompt_lib BEGIN SELECT RAISE(ABORT, 'test thumbnail failure'); END;").unwrap();
+    con.busy_timeout(std::time::Duration::from_secs(1)).unwrap();
+    retry_busy(|| con.execute_batch("CREATE TRIGGER fail_thumb BEFORE UPDATE OF thumb ON prompt_lib BEGIN SELECT RAISE(ABORT, 'test thumbnail failure'); END;"));
     let (code, _) = post(&base, &format!("/api/assets/{id}/file"), json!({"input":"a.png","role":"src"})).await;
     assert_eq!(code, 500);
     assert!(lib_all(&base).await[0]["data"].get("images").is_none());
@@ -601,8 +620,8 @@ async fn asset_trash_and_db_failures_preserve_original_files() {
     }
     std::fs::rename(root.join("待刪除"), root.join("trash.blocker")).unwrap();
     let con = rusqlite::Connection::open(root.join("data/anima.db")).unwrap();
-    con.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
-    con.execute_batch("CREATE TRIGGER fail_data BEFORE UPDATE OF data ON prompt_lib BEGIN SELECT RAISE(ABORT, 'test data failure'); END;").unwrap();
+    con.busy_timeout(std::time::Duration::from_secs(1)).unwrap();
+    retry_busy(|| con.execute_batch("CREATE TRIGGER fail_data BEFORE UPDATE OF data ON prompt_lib BEGIN SELECT RAISE(ABORT, 'test data failure'); END;"));
     let (code, _) = post(&base, &format!("/api/assets/{id}/file/remove"), json!({"file":file})).await;
     assert_eq!(code, 500);
     assert!(root.join("data/assets").join(file).is_file(), "DB 失敗必須把已搬走的檔還原");
