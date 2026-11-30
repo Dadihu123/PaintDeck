@@ -20,7 +20,8 @@ function harness() {
     const e = { tag, attrs, kids, classes: new Set(String(attrs.class || '').split(' ').filter(Boolean)), get value() { return attrs.value || ''; },
       get dataset() { return { lora: attrs['data-lora'] }; },
       classList: { toggle(c, on) { if (on) e.classes.add(c); else e.classes.delete(c); } },
-      replaceChildren(...c) { e.kids = c; } };
+      replaceChildren(...c) { e.kids = c; },
+      addEventListener() {}, focus() {}, querySelector: () => null };
     if (attrs['data-lora'] !== undefined) boxes.push(e);
     return e;
   };
@@ -34,7 +35,9 @@ function harness() {
   const store = { get: (k, d) => (k in saved ? saved[k] : d), set: (k, v) => { saved[k] = v; } };
   let reply = null;
   const context = vm.createContext({ $, el, app, document, store, setTimeout: (f) => timers.push(f), confirm: () => true,
-    api: async (url, opts) => { calls.push([url, opts]); return reply; }, toast() {}, openModal() {}, closeModal() {}, debounce: f => f, makeDrop() {}, pickFile: async () => null });
+    api: async (url, opts) => { calls.push([url, opts]); return reply; }, toast() {}, openModal() {}, closeModal() {}, debounce: f => f, makeDrop() {}, pickFile: async () => null,
+    // 浮層提示／大圖快看要真的 DOM 才有意義：測試裡直接回傳節點、不做任何事
+    tipFor: (n) => n, peekFor: (n) => n });
   function $(id) { return controls.get(id); }
   vm.runInContext(source + '\nglobalThis.subject = { onState, renderPage, categoryOf, previewUrl, onCover, view, applyMeta, previewFromImage };', context, { filename: 'loras.js' });
   return { ...context.subject, app, calls, timers, saved, reply: (r) => { reply = r; }, get: id => controls.get('#' + id) };

@@ -37,7 +37,7 @@ export async function api(path, opts = {}) {
     let data = null;
     try { data = await r.json(); } catch { /* 非 JSON */ }
     if (ac?.signal.aborted) throw new Error("timeout");
-    if (!r.ok) throw Object.assign(new Error((data && data.error) || `HTTP ${r.status}`), { data });
+    if (!r.ok) throw Object.assign(new Error((data && data.error) || `HTTP ${r.status}`), { data, status: r.status });
     return data;
   } catch (e) {
     if (ac?.signal.aborted) throw new Error(`伺服器超過 ${Math.ceil(timeout / 1000)} 秒沒有回應`);
@@ -98,6 +98,83 @@ export const store = {
   get(k, d) { try { const v = localStorage.getItem("aw_" + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem("aw_" + k, JSON.stringify(v)); } catch { /* 無痕模式等 */ } },
 };
+
+// ---------------------------------------------------------------- 浮層提示（tooltip）與大圖快看（2026-11-30）
+// LoRA 庫、下載中心的卡片有 overflow:hidden，原生 title 又慢又只有一行：這裡用 position:fixed 的浮層掛在 body 上，
+// 不會被卡片裁掉；捲動（含內層容器）、視窗縮放、離開、按 Esc 都自動收起。
+// CLAMP＝卡片文字的行數上限（標題／說明）。只改這一個地方：開站時寫進 CSS 的 --clamp-title／--clamp-desc。
+export const CLAMP = { title: 2, desc: 3 };
+export function applyClamp() {
+  const s = typeof document !== "undefined" ? document.documentElement?.style : null;
+  if (!s) return;
+  s.setProperty("--clamp-title", String(CLAMP.title));
+  s.setProperty("--clamp-desc", String(CLAMP.desc));
+}
+applyClamp();
+
+let tipBox = null, tipOwner = null;
+function tipLayer() {
+  if (!tipBox) {
+    tipBox = el("div", { class: "float-tip", role: "tooltip" });
+    document.body.append(tipBox);
+  }
+  return tipBox;
+}
+/** 收掉浮層（捲動、離開、Esc、DOM 重畫時呼叫） */
+export function tipHide() {
+  tipOwner = null;
+  if (tipBox && !tipBox.hidden) { tipBox.hidden = true; tipBox.replaceChildren(); tipBox.classList.remove("as-img"); }
+}
+// 真的被裁掉才顯示（沒有被裁的短字不要一直跳提示）
+const clipped = (n) => n.scrollHeight > n.clientHeight + 2 || n.scrollWidth > n.clientWidth + 2;
+function tipShow(owner) {
+  const v = owner.__floatGet?.();
+  if (!v || (typeof v === "string" && !v.trim())) return tipHide();
+  if (owner.__floatClipped && !clipped(owner)) return tipHide();
+  const box = tipLayer();
+  const img = typeof v === "object" ? v.img || "" : "";
+  box.classList.toggle("as-img", !!img);
+  box.replaceChildren(img ? el("img", { src: img, alt: "", class: v.blur ? "blur" : "" }) : document.createTextNode(typeof v === "string" ? v : v.text || ""));
+  box.hidden = false;
+  tipOwner = owner;
+  const r = owner.getBoundingClientRect(), b = box.getBoundingClientRect(), gap = 8;
+  let top = r.bottom + gap;
+  if (top + b.height > innerHeight - 8) top = Math.max(8, r.top - gap - b.height);
+  box.style.top = `${Math.round(top)}px`;
+  box.style.left = `${Math.round(Math.min(Math.max(8, r.left), Math.max(8, innerWidth - b.width - 8)))}px`;
+}
+/**
+ * 滑過或聚焦時在浮層顯示完整內容。
+ * get 回字串＝文字提示；回 {img, blur}＝大圖快看；回空值＝不顯示。
+ * opts.clipped（預設 true）＝只有文字真的被行數上限裁掉才顯示。
+ */
+function floatFor(node, get, opts = {}) {
+  if (!node || typeof node.addEventListener !== "function") return node;
+  const clippedOnly = opts.clipped !== false && !opts.img;
+  node.__floatGet = get;
+  node.__floatClipped = clippedOnly;
+  node.addEventListener("pointerenter", () => tipShow(node));
+  node.addEventListener("pointerleave", tipHide);
+  node.addEventListener("focus", () => tipShow(node));
+  node.addEventListener("blur", tipHide);
+  return node;
+}
+/** 文字提示（卡片標題、說明、提示詞等被行數上限裁掉的地方） */
+export const tipFor = (node, get, opts) => floatFor(node, get, opts);
+/** 滑過預覽圖看大圖：get 回圖片網址 */
+export function peekFor(node, getUrl, opts = {}) {
+  return floatFor(node, () => {
+    const url = getUrl?.();
+    return url ? { img: url, blur: !!opts.blur?.() } : "";
+  }, { ...opts, clipped: false, img: true });
+}
+// 捲到哪裡、縮放、切頁、按滑鼠：浮層都收起來（不然會留在錯的位置）
+if (typeof document !== "undefined") {
+  document.addEventListener("scroll", tipHide, true);
+  document.addEventListener("pointerdown", tipHide, true);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") tipHide(); });
+}
+if (typeof window !== "undefined") window.addEventListener("resize", tipHide);
 
 // 複製文字（127.0.0.1 算安全來源，可以用 clipboard API；失敗就退回舊方法）
 export async function copyText(text) {

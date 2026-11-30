@@ -36,6 +36,7 @@ function harness({ items = [], apiError = null } = {}) {
     .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
   const context = vm.createContext({
     $, $$: () => [], el, api, toast() {}, fmtN: String, fmtBytes: (n) => `${n}B`, openModal() {}, makeDrop() {}, pickFile() {}, uploadFile() {},
+    tipFor: (n) => n, peekFor: (n) => n,
     store: { get: (_k, d) => d, set() {} }, app: { state: { settings: {} } }, models: {}, URLSearchParams, console, confirm: () => true, setTimeout, clearTimeout,
   });
   vm.runInContext(source + '\nglobalThis.subject = { card, search, cur: () => cur };', context, { filename: 'hub.js' });
@@ -59,7 +60,7 @@ test('一個版本有好幾個模型檔（例如 4 步、8 步）的卡片畫得
   const body = c.children[1];
   const sel = body.children.find((k) => k.tag === 'select');
   assert.ok(sel, '要有選檔案的下拉選單');
-  assert.ok(body.children.indexOf(sel) < body.children.findIndex((k) => k.attrs?.class === 'trig'), '檔案選單放在觸發詞前面');
+  assert.ok(body.children.indexOf(sel) < body.children.findIndex((k) => String(k.attrs?.class || '').split(' ').includes('trig')), '檔案選單放在觸發詞前面');
 });
 
 test('有一張卡片畫不出來時，其他卡片照樣顯示，畫面也看得到原因', async () => {

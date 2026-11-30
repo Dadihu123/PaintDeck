@@ -1,5 +1,5 @@
 // LoRA：已安裝清單頁、挑選視窗（加到生成）、觸發詞與預設強度編輯、移到待刪除
-import { $, el, api, toast, openModal, closeModal, debounce, store, pickFile, makeDrop } from "./util.js";
+import { $, el, api, toast, openModal, closeModal, debounce, store, pickFile, makeDrop, tipFor, peekFor } from "./util.js";
 import { app } from "./state.js";
 
 let list = [], pickCb = null, pickFam = null, pickAll = false, shown = 0, pickShown = 0, pickOpts = {};
@@ -9,6 +9,49 @@ const view = { page: store.get("lora_view", "grid"), pick: store.get("lora_pick_
 const PAGE = 60;
 const KIND_ZH = { style: "畫風", character: "角色", clothing: "服裝", concept: "概念", pose: "姿勢", detail: "細節", lighting: "光影", other: "其他" };
 const KINDS = Object.entries(KIND_ZH);
+
+// ---------------------------------------------------------------- 分類名稱歸一（2026-11-30）
+// 使用者輸入「畫風／画风／style」「服裝／服装／clothing」都要落回內建分類的 id，不能多一個同名的自訂分類；
+// 輸入「未分類／未分类／默認／默认／全部分類／全部分类」＝自動分類（存空字串），不要變成自訂分類。
+const CAT_ALIAS = {
+  style: ["畫風", "画风", "風格", "风格", "藝術風格", "艺术风格", "style", "artstyle", "art style"],
+  character: ["角色", "人物", "人設", "人设", "character", "chara"],
+  clothing: ["服裝", "服装", "服飾", "服饰", "衣服", "衣著", "衣着", "clothing", "outfit", "costume"],
+  concept: ["概念", "主題", "主题", "概念設計", "概念设计", "concept", "subject"],
+  pose: ["姿勢", "姿势", "動作", "动作", "體態", "体态", "pose", "action"],
+  detail: ["細節", "细节", "材質", "材质", "質感", "质感", "detail", "texture"],
+  lighting: ["光影", "燈光", "灯光", "光線", "光线", "lighting", "light"],
+  other: ["其他", "其它", "other"],
+};
+const CAT_AUTO = ["", "自動", "自动", "未分類", "未分类", "尚未分類", "尚未分类", "默認", "默认", "預設", "预设", "全部分類", "全部分类", "全部", "auto", "none", "uncategorized"];
+/** 比對用的鍵：去掉前後空白、中間連續空白收一個、英文轉小寫 */
+const catKey = (s) => String(s ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+const CAT_LOOKUP = new Map();
+for (const [id, names] of Object.entries(CAT_ALIAS)) for (const n of names) CAT_LOOKUP.set(catKey(n), id);
+const CAT_AUTO_SET = new Set(CAT_AUTO.map(catKey));
+/** 使用者輸入／舊資料的分類 → 內建 id、"未分類"（空字串）或自訂分類名稱 */
+export function normalizeCategory(raw) {
+  const key = catKey(raw);
+  if (!key || CAT_AUTO_SET.has(key)) return "";
+  return CAT_LOOKUP.get(key) || String(raw).trim().replace(/\s+/g, " ");
+}
+/** 分類清單去重用：內建分類回 id，自訂分類回「歸一後的鍵」 */
+const catDedupeKey = (c) => KIND_ZH[c] ? `k:${c}` : `c:${catKey(c)}`;
+
+/** 標籤歸一：去空白、去重（忽略大小寫），最多 60 個 */
+function cleanTags(raw) {
+  const out = [], seen = new Set();
+  for (const s of raw) {
+    const t = String(s ?? "").trim().replace(/\s+/g, " ");
+    if (!t || t.length > 40) continue;
+    const k = t.toLowerCase();
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(t);
+    if (out.length >= 60) break;
+  }
+  return out;
+}
 
 export function init() {
   $("#loraQ").oninput = debounce(() => renderPage(true), 150);
@@ -26,6 +69,9 @@ export function init() {
   };
   $("#lpView").onclick = () => { view.pick = view.pick === "list" ? "grid" : "list"; store.set("lora_pick_view", view.pick); pickShown = 0; renderPicker(); };
   initPreviewDialog();
+  initEditors();
+  initViewer();
+  initBind();
 }
 
 // 切換鈕寫「現在按下去會變成什麼」
@@ -57,7 +103,9 @@ const famName = (l) => app.state?.models?.family_names?.[l.family] || "";
 const FAM_LABEL = { anima: "Anima", moss: "MOSS Image", qwen21: "Qwen 2.1", sdxl: "SDXL", sd15: "SD1.5", flux: "Flux", sd3: "SD3", mmimage: "MiniMax H3 Image" };
 const tagsOf = (l) => Array.isArray(l.tags) ? l.tags.filter((x) => typeof x === "string" && x.trim()) : [];
 const categoryOf = (l) => {
-  if (l.category) return l.category;
+  // 手動分類先歸一：舊資料裡的「畫風／服裝／未分類」要回到內建分類或自動分類，不能留在自訂分類裡
+  const manual = l.category ? normalizeCategory(l.category) : "";
+  if (manual) return manual;
   if (KIND_ZH[l.agent?.kind] && l.agent?.kind !== "other") return l.agent.kind;
   const words = (tagsOf(l).join(" ") + " " + title(l) + " " + (l.agent?.desc_zh || l.agent?.desc || "")).toLowerCase();
   const clues = [
@@ -73,13 +121,17 @@ const categoryOf = (l) => {
 };
 const categoryLabel = (c) => KIND_ZH[c] || c || "未分類";
 const modelLabel = (l) => FAM_LABEL[l.family] || l.base_model || "其他";
-const match = (l, q) => !q || (title(l) + " " + modelLabel(l) + " " + l.name + " " + (l.triggers || []).join(" ") + " " + tagsOf(l).join(" ") + " " + categoryLabel(categoryOf(l)) + " " + (l.note || "") + " " + (l.agent?.desc_zh || "") + " " + (l.agent?.desc || "")).toLowerCase().includes(q.toLowerCase());
+const match = (l, q) => !q || (title(l) + " " + modelLabel(l) + " " + l.name + " " + (l.triggers || []).join(" ") + " " + tagsOf(l).join(" ") + " " + categoryLabel(categoryOf(l)) + " " + (l.note || "") + " " + (l.user_note || "") + " " + (l.agent?.desc_zh || "") + " " + (l.agent?.desc || "")).toLowerCase().includes(q.toLowerCase());
 // 生圖助手對這個 LoRA 的認識（agent.rs 的 parse_lora_desc 寫進 lora_meta.agent）
+// 說明最多 3 行（CLAMP），滑過或 Tab 聚焦看完整的；「改用途」用多行彈窗寫，不再用 prompt()
 function agentDesc(l) {
   const a = l.agent;
   if (!a?.desc) return null;
-  return el("div", { class: "agent-desc", title: (a.src === "user" ? "你寫的" : a.src === "probe" ? "助手試畫比較後寫的" : "助手讀線索寫的") + "（給助手挑 LoRA 用）\n" + a.desc },
-    el("span", { class: "ag-kind" + (a.sure === false ? " unsure" : "") }, "助手：" + (KIND_ZH[a.kind] || a.kind || "其他") + (a.sure === false ? "？" : "")), a.desc_zh || a.desc);
+  const src = a.src === "user" ? "你寫的" : a.src === "probe" ? "助手試畫比較後寫的" : "助手讀線索寫的";
+  const full = String(a.desc_zh || a.desc);
+  return tipLine(el("div", { class: "agent-desc" },
+    el("span", { class: "ag-kind" + (a.sure === false ? " unsure" : "") }, "助手：" + (KIND_ZH[a.kind] || a.kind || "其他") + (a.sure === false ? "？" : "")),
+    el("span", { class: "clamp-desc pre" }, full), el("span", { class: "muted sm" }, `（${src}）`)), full);
 }
 // 預覽圖的順序：自己下載／抓過存的 → 模型旁邊的同名圖 → 程式附的封面縮圖（cover_file，2026-11-08：不用連網）
 // 換過的預覽圖檔名不變（custom_<雜湊>.jpg），用 preview_t 讓瀏覽器重抓
@@ -137,7 +189,15 @@ function fillFilters() {
     box.value = [...box.options].some((o) => o.value === old) ? old : "";
   };
   const families = [...new Set(list.map(modelLabel))].sort((a, b) => (a === "其他") - (b === "其他") || a.localeCompare(b));
-  const categories = [...new Set(list.map(categoryOf))].filter((c) => c && !KIND_ZH[c]).sort((a, b) => a.localeCompare(b));
+  // 自訂分類：歸一後再去重（同名只留一個，大小寫／空白不同的算同一個；舊資料的「畫風」「未分類」也不會多出重複項）
+  const customCats = new Map();
+  for (const l of list) {
+    const c = categoryOf(l);
+    if (!c || KIND_ZH[c]) continue;
+    const k = catDedupeKey(c);
+    if (!customCats.has(k)) customCats.set(k, c);
+  }
+  const categories = [...customCats.values()].sort((a, b) => a.localeCompare(b));
   const counts = new Map();
   for (const l of list) for (const tag of tagsOf(l)) counts.set(tag, (counts.get(tag) || 0) + 1);
   const tags = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
@@ -173,50 +233,101 @@ function dropPh(l, attrs) {
 }
 const isAdult = (l) => !!l.nsfw || (l.preview_nsfw ?? l.cover_nsfw ?? 1) > 1;
 
+// ---------------------------------------------------------------- 卡片文字的上限與提示（2026-11-30）
+// 標題 2 行、說明 3 行（行數在 util.js 的 CLAMP）；滑過或 Tab 聚焦時用浮層顯示完整內容，
+// 不用原生 title（會被卡片的 overflow:hidden 裁掉、也只有一行）。
+function tipLine(node, text) {
+  const t = String(text ?? "");
+  return tipFor(node, () => t);
+}
+function clampLine(text, cls, extra = {}) {
+  return tipLine(el("div", { class: cls, ...extra }, text), text);
+}
+/** 站上網址：使用者綁定的優先，其次是下載時記下來的（兩者都是「這個 LoRA 在站上的頁面」） */
+const srcUrl = (l) => l.source?.url || l.url || "";
+const srcName = (l) => ({ civitai: "Civitai", modelscope: "ModelScope", hf: "Hugging Face" })[l.source?.site] || "Civitai";
+
+/** 標題：文字套 2 行上限（滑過看全名），後面的底模／分類小標籤照舊排在後面 */
+function titleSpan(l) {
+  return tipLine(el("span", { class: "clamp-title" }, (l.fav ? "★ " : "") + title(l)), title(l));
+}
+
 // 列表模式的一行：小縮圖（滑過放大）＋名稱、觸發詞＋強度＋按鈕
 function row(l) {
   const add = () => import("./gen.js").then((g) => { g.addLora(l, true); app.showPage("gen"); toast(`已加入「${title(l)}」`, "ok"); });
+  const u = srcUrl(l);
+  const t = el("div", { class: "t" }, titleSpan(l), modelLabel(l) ? el("span", { class: "badge fam" }, modelLabel(l)) : null,
+    el("span", { class: "badge" + (!l.category ? " auto" : ""), title: l.category ? "手動分類" : "自動分類" }, categoryLabel(categoryOf(l))));
   return el("div", { class: "card lrow" },
-    dropPh(l),
+    cardPh(l, { peek: false }),
     el("div", { class: "bd" },
-      el("div", { class: "t" }, (l.fav ? "★ " : "") + title(l), modelLabel(l) ? el("span", { class: "badge fam" }, modelLabel(l)) : null,
-        el("span", { class: "badge" + (!l.category ? " auto" : "") }, categoryLabel(categoryOf(l)))),
-      el("div", { class: "st", title: l.name }, l.name),
-      l.triggers?.length ? el("div", { class: "trig", title: l.triggers.join(", ") }, "觸發詞：" + l.triggers.join(", ")) : null),
+      t,
+      tipLine(el("div", { class: "st" }, l.name), l.name),
+      l.triggers?.length ? tipLine(el("div", { class: "trig" }, "觸發詞：" + l.triggers.join(", ")), l.triggers.join(", ")) : null,
+      l.user_note ? tipLine(el("div", { class: "lora-user-note" }, l.user_note), l.user_note) : null),
     el("div", { class: "ft" },
       el("span", { class: "sub" }, "強度"),
       el("input", { type: "number", step: 0.05, min: -2, max: 3, value: l.strength ?? 0.8, style: "width:62px", "aria-label": "預設強度", onchange: (e) => setMeta(l, { strength: +e.target.value }) }),
       el("button", { class: "btn sm primary", onclick: add }, "加到生成"),
       el("button", { class: "btn sm", onclick: () => openPreview(l) }, "換預覽圖"),
       el("button", { class: "btn sm", onclick: () => editTriggers(l) }, "改觸發詞"),
-      el("button", { class: "icon", title: "收藏", onclick: () => setMeta(l, { fav: !l.fav }, true) }, l.fav ? "★" : "☆"),
-      l.url ? el("a", { class: "icon", href: l.url, target: "_blank", title: "在 Civitai 開啟" }, "↗") : null));
+      iconBtn("🗂", `分類：${categoryLabel(categoryOf(l))}`, "換分類或新增分類", () => editCategory(l)),
+      iconBtn("#", "編輯標籤", "標籤", () => editTags(l)),
+      iconBtn("🤖", "改用途（助手挑 LoRA 看的一句話）", "改用途", () => editAgentDesc(l)),
+      iconBtn("📝", l.user_note ? "看／改我的備註" : "加我的備註（只給自己看）", "我的備註", () => editUserNote(l)),
+      iconBtn("🔗", u ? `已綁定：${u}` : "綁定站上網址（Civitai）", u ? "已綁定站上網址" : "綁定站上網址", () => openBind(l)),
+      el("button", { class: "icon", title: "收藏", "aria-label": "收藏", onclick: () => setMeta(l, { fav: !l.fav }, true) }, l.fav ? "★" : "☆"),
+      u ? el("a", { class: "icon", href: u, target: "_blank", rel: "noopener", title: `在 ${srcName(l)} 開啟`, "aria-label": `在 ${srcName(l)} 開啟` }, "↗") : null));
+}
+
+/** 小圖示按鈕（列表模式空間有限）：title＋aria-label 都有，鍵盤也按得到 */
+const iconBtn = (glyph, label, title, onclick) =>
+  el("button", { class: "icon", type: "button", "aria-label": label, title, onclick }, glyph);
+
+/** 卡片上方的圖：滑過看大圖、點一下開大圖查看器（拖一張圖上去換預覽圖照舊） */
+function cardPh(l, opts = {}) {
+  const box = dropPh(l, {
+    title: false, tabindex: "0", role: "button",
+    "aria-label": `看「${title(l)}」的預覽圖大圖（也可以把圖拖進來換預覽圖）`,
+    onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openImgView(l); } },
+  });
+  box.addEventListener("click", () => openImgView(l));
+  if (opts.peek !== false) peekFor(box, () => previewUrl(l), { blur: () => blurOf(l) });
+  return box;
 }
 
 function card(l) {
+  const u = srcUrl(l);
+  const cat = categoryLabel(categoryOf(l));
+  const desc = l.note || "";
   return el("div", { class: "card" },
-    dropPh(l),
+    cardPh(l),
     el("div", { class: "bd" },
-      el("div", { class: "t" }, (l.fav ? "★ " : "") + title(l), modelLabel(l) ? el("span", { class: "badge fam" }, modelLabel(l)) : null),
-      el("div", { class: "st" }, l.name),
+      el("div", { class: "t" }, titleSpan(l),
+        modelLabel(l) ? el("span", { class: "badge fam" }, modelLabel(l)) : null,
+        l.source ? el("span", { class: "badge lora-src", title: `已綁定 ${srcName(l)} 模型頁` }, srcName(l)) : null),
+      tipLine(el("div", { class: "st" }, l.name), l.name),
       el("div", { class: "lora-card-meta" },
-        el("span", { class: "badge" + (!l.category ? " auto" : ""), title: l.category ? "手動分類" : "依助手認識結果、標籤與名稱自動分類" }, categoryLabel(categoryOf(l))),
+        el("span", { class: "badge" + (!l.category ? " auto" : ""), title: l.category ? "手動分類" : "依助手認識結果、標籤與名稱自動分類" }, cat),
         ...tagsOf(l).slice(0, 8).map((tag) => el("button", { class: "chip", type: "button", title: `只看標籤：${tag}`, onclick: () => { const box = $("#loraTag"); if (![...box.options].some((o) => o.value === tag)) box.append(el("option", { value: tag }, tag)); box.value = tag; renderPage(true); } }, tag))),
-      l.triggers?.length ? el("div", { class: "trig", title: "觸發詞" }, "觸發詞：" + l.triggers.join(", ")) : el("div", { class: "st" }, "沒有觸發詞"),
-      l.note ? el("div", { class: "st", style: "white-space:pre-wrap" }, l.note) : null,
+      l.triggers?.length ? clampLine("觸發詞：" + l.triggers.join(", "), "trig clamp-desc pre") : el("div", { class: "st" }, "沒有觸發詞"),
+      desc ? clampLine(desc, "st clamp-desc pre") : null,
+      l.user_note ? tipLine(el("div", { class: "lora-user-note clamp-desc pre" }, l.user_note), l.user_note) : null,
       agentDesc(l),
       el("div", { class: "ft" },
         el("span", { class: "sub" }, "預設強度"),
-        el("input", { type: "number", step: 0.05, min: -2, max: 3, value: l.strength ?? 0.8, style: "width:70px", onchange: (e) => setMeta(l, { strength: +e.target.value }) })),
+        el("input", { type: "number", step: 0.05, min: -2, max: 3, value: l.strength ?? 0.8, style: "width:70px", "aria-label": "預設強度", onchange: (e) => setMeta(l, { strength: +e.target.value }) })),
       el("div", { class: "ft" },
         el("button", { class: "btn sm primary", onclick: () => { import("./gen.js").then((g) => { g.addLora(l, true); app.showPage("gen"); toast(`已加入「${title(l)}」`, "ok"); }); } }, "加到生成"),
         el("button", { class: "btn sm", onclick: () => editTriggers(l) }, "改觸發詞"),
         el("button", { class: "btn sm", title: "選一張圖、貼上或拖進來，當這個 LoRA 的預覽圖", onclick: () => openPreview(l) }, "換預覽圖"),
-        el("button", { class: "btn sm", onclick: () => editCategory(l) }, "分類"),
-        el("button", { class: "btn sm", onclick: () => editTags(l) }, "標籤"),
+        el("button", { class: "btn sm", title: "選分類或新增分類", onclick: () => editCategory(l) }, "分類"),
+        el("button", { class: "btn sm", title: "編輯標籤（可用標籤池快速加回來）", onclick: () => editTags(l) }, "標籤"),
         el("button", { class: "btn sm", title: "生圖助手靠這句話決定什麼時候掛這個 LoRA", onclick: () => editAgentDesc(l) }, "改用途"),
-        el("button", { class: "icon", title: "收藏", onclick: () => setMeta(l, { fav: !l.fav }, true) }, l.fav ? "★" : "☆"),
-        l.url ? el("a", { class: "icon", href: l.url, target: "_blank", title: "在 Civitai 開啟" }, "↗") : null,
+        el("button", { class: "btn sm", title: "我的備註：只給自己看，不會給助手挑 LoRA，也不會進提示詞", onclick: () => editUserNote(l) }, l.user_note ? "備註 ✎" : "加備註"),
+        el("button", { class: "btn sm", title: u ? `已綁定：${u}\n可以換網址或解除綁定` : "貼上 Civitai 模型頁網址，抓標題、標籤、觸發詞、封面（先預覽再套用）", onclick: () => openBind(l) }, u ? "已綁定" : "綁定網址"),
+        el("button", { class: "icon", title: "收藏", "aria-label": "收藏", onclick: () => setMeta(l, { fav: !l.fav }, true) }, l.fav ? "★" : "☆"),
+        u ? el("a", { class: "icon", href: u, target: "_blank", rel: "noopener", title: `在 ${srcName(l)} 開啟`, "aria-label": `在 ${srcName(l)} 開啟` }, "↗") : null,
         el("button", { class: "btn sm danger", title: "把這個 LoRA 檔搬到「待刪除」資料夾（不是真的刪，搬回去就能再用）", onclick: () => remove(l) }, "移到待刪除"))));
 }
 
@@ -236,36 +347,446 @@ async function setMeta(l, patch, rerender) {
   if (rerender) { await app.refreshState(); fillFilters(); renderPage(true); }
 }
 
+// ---------------------------------------------------------------- 彈窗共用（2026-11-30）
+// 這個視窗怎麼關都走同一條路：關掉、把焦點還回去（鍵盤使用者不會迷路）；有沒存的修改先問一聲。
+let modalReturn = null;   // 開彈窗前游標在哪（焦點還回去用）
+function closeAndRestore(sel) {
+  closeModal(sel);
+  const back = modalReturn;
+  modalReturn = null;
+  setTimeout(() => { if (back && typeof back.focus === "function" && back.isConnected !== false) back.focus(); }, 0);
+}
+function wireModal(sel, o = {}) {
+  const modal = $(sel);
+  if (!modal) return () => {};
+  const close = () => {
+    if (o.dirty?.() && !confirm(o.ask || "還沒有儲存，要放棄剛剛的修改嗎？")) return;
+    o.onClose?.();
+    closeAndRestore(sel);
+  };
+  // capture：比 util.js 那個「[data-close] 直接關」的全域監聽先跑，才能攔下來問
+  modal.addEventListener("click", (e) => {
+    const closer = e.target.closest?.("[data-close]");
+    if (!closer && !e.target.classList?.contains("modal")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    close();
+  }, true);
+  modal.oncancel = close;
+  return close;
+}
+
+// ---------------------------------------------------------------- 主程式版本探測（2026-11-30）
+// 「綁定站上網址」和「我的備註」需要新版主程式：前者是新路由 /api/loras/bind，後者是 /api/loras/meta
+// 白名單多了 user_note。只把網頁覆蓋到舊版 anima-server.exe／anima-app.exe 上時，要講清楚，
+// 不要讓使用者以為備註存好了（舊版會默默忽略未知欄位，重畫之後就不見了）。
+let backendCaps = null;
+async function backendCapsOf() {
+  if (backendCaps) return backendCaps;
+  let ok = false;
+  try {
+    // 空 body 一定被擋：新主程式回 400「LoRA 名稱不對」，路由不存在才是 404
+    await api("/api/loras/bind", { json: {}, timeout: 8000 });
+    ok = true;
+  } catch (e) {
+    ok = e.status === 400 || /LoRA 名稱不對|缺少 name/.test(e.message || "");
+  }
+  backendCaps = { bind: ok, userNote: ok };
+  return backendCaps;
+}
+async function needBackend(what) {
+  if ((await backendCapsOf())[what]) return true;
+  const tip = what === "bind"
+    ? "「綁定站上網址」要新的 anima-server.exe（新路由 /api/loras/bind）"
+    : "「我的備註」要重新打包的主程式（lora_meta 才會存 user_note）";
+  toast(`這台的主程式還是舊版：${tip}。現在只更新了網頁，重新打包後才會生效。`, "err");
+  return false;
+}
+
+// ---------------------------------------------------------------- 我的備註／改用途／觸發詞：多行編輯彈窗
+let teSave = null, teDirty = false;
+function openTextEditor(o) {
+  modalReturn = document.activeElement;
+  teSave = o.onSave;
+  teDirty = false;
+  $("#lteTitle").textContent = o.title || "編輯";
+  $("#lteHint").textContent = o.hint || "";
+  const ta = $("#lteText");
+  ta.value = o.value || "";
+  ta.rows = o.rows || 9;
+  $("#lteSave").textContent = o.saveLabel || "儲存";
+  openModal("#loraTextEditor");
+  setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 30);
+}
+function initEditors() {
+  $("#lteText").addEventListener("input", () => { teDirty = true; });
+  $("#lteSave").onclick = () => {
+    const fn = teSave, v = $("#lteText").value;
+    teSave = null;
+    teDirty = false;
+    const back = modalReturn;
+    modalReturn = null;
+    closeModal("#loraTextEditor");
+    setTimeout(() => { if (back && typeof back.focus === "function" && back.isConnected !== false) back.focus(); }, 0);
+    fn?.(v);
+  };
+  wireModal("#loraTextEditor", { dirty: () => teDirty, ask: "這個編輯視窗還沒儲存，要放棄剛剛打的內容嗎？" });
+  initCategoryEditor();
+  initTagEditor();
+}
+
+/** 我的備註：只給自己看（不給助手挑 LoRA、不進提示詞），跟「改用途」是兩件事 */
+async function editUserNote(l) {
+  if (!(await needBackend("userNote"))) return;
+  openTextEditor({
+    title: `我的備註：${title(l)}`,
+    hint: "只給自己看：記使用經驗、注意事項（例：0.7 以上會糊、配夜景很穩、要配 XX 觸發詞）。這一段不會給生圖助手挑 LoRA，也不會出現在提示詞裡。",
+    value: l.user_note || "",
+    rows: 10,
+    onSave: (v) => setMeta(l, { user_note: v.trim() }, true),
+  });
+}
+
+/** 改用途：生圖助手挑 LoRA 時看的那一句。自己寫的會蓋掉助手猜的；清空＝讓助手重新認識 */
+function editAgentDesc(l) {
+  const a = l.agent || {};
+  openTextEditor({
+    title: `改用途：${title(l)}`,
+    hint: "給生圖助手看的用途說明：什麼時候該掛這個 LoRA、會把畫面變成什麼樣子。中文、英文都可以，想寫幾行就寫幾行。\n清空＝讓助手之後重新認識。",
+    value: (a.desc_zh || a.desc || "").trim(),
+    onSave: (v) => {
+      const t = v.trim();
+      return setMeta(l, { agent: t ? { ...a, desc: t, desc_zh: t, kind: a.kind || "other", sure: true, src: "user", t: Date.now() / 1000 } : {} }, true);
+    },
+  });
+}
+
+function editTriggers(l) {
+  openTextEditor({
+    title: `觸發詞：${title(l)}`,
+    hint: "用逗號分隔（半形、全形都可以），一行一個也可以。生成時「自動加入觸發詞」會把它們加進提示詞。",
+    value: (l.triggers || []).join(", "),
+    rows: 6,
+    onSave: (v) => setMeta(l, { triggers: cleanTags(v.split(/[,，\n]/)) }, true),
+  });
+}
+
+// ---------------------------------------------------------------- 分類：列出現成的（內建＋自訂）也可以打新的
+let catLora = null, catDirty = false;
+function catOptions() {
+  const custom = new Map();
+  for (const l of list) {
+    const c = categoryOf(l);
+    if (c && !KIND_ZH[c]) custom.set(catDedupeKey(c), c);
+  }
+  return [...custom.values()].sort((a, b) => a.localeCompare(b));
+}
+/** resetInput=false 用在打字當下：只重畫格子與高亮，不要把使用者正在打的内容蓋掉 */
+function paintCategoryEditor(resetInput = true) {
+  const l = catLora;
+  if (!l) return;
+  const input = $("#lcInput");
+  if (resetInput) {
+    const manual = l.category ? normalizeCategory(l.category) : "";
+    input.value = manual ? categoryLabel(manual) : "";
+  }
+  const cur = normalizeCategory(input.value);
+  $("#lcTitle").textContent = `分類：${title(l)}`;
+  const items = [["", "自動分類（未分類）"], ...KINDS, ...catOptions().map((c) => [c, c])];
+  $("#lcList").replaceChildren(...items.map(([, label]) => el("option", { value: label })));
+  $("#lcGrid").replaceChildren(...items.map(([id, label]) =>
+    el("button", {
+      class: "chip" + (id === "" ? " auto" : "") + (catDedupeKey(id) === catDedupeKey(cur) ? " on" : ""),
+      type: "button", title: id ? `套用「${label}」` : "恢復自動分類",
+      onclick: () => { input.value = id ? label : ""; catDirty = true; paintCategoryEditor(false); },
+    }, label)));
+}
+function initCategoryEditor() {
+  $("#lcInput").addEventListener("input", () => { catDirty = true; paintCategoryEditor(false); });
+  $("#lcSave").onclick = async () => {
+    const l = catLora;
+    if (!l) return;
+    // 歸一：內建分類（含簡繁、英文寫法）存 id；「未分類／默認／全部分類」存空字串；其他存成自訂分類
+    const cat = normalizeCategory($("#lcInput").value);
+    const back = modalReturn;
+    modalReturn = null;
+    closeModal("#loraCat");
+    setTimeout(() => { if (back && typeof back.focus === "function") back.focus(); }, 0);
+    catLora = null;
+    catDirty = false;
+    await setMeta(l, { category: cat }, true);
+    toast(cat ? `已改成「${categoryLabel(cat)}」` : "已改回自動分類", "ok");
+  };
+  wireModal("#loraCat", { dirty: () => catDirty && !!catLora, ask: "分類還沒儲存，要放棄嗎？", onClose: () => { catLora = null; } });
+}
+
 async function editCategory(l) {
-  const current = l.category || categoryOf(l);
-  const value = prompt("用途分類（畫風／角色／服裝／概念／姿勢／細節／光影／其他；可自訂）。\n清空＝恢復自動分類。", categoryLabel(current) === "未分類" ? "" : categoryLabel(current));
-  if (value === null) return;
-  const t = value.trim();
-  const known = KINDS.find(([, zh]) => zh === t)?.[0] || (KIND_ZH[t] ? t : t);
-  await setMeta(l, { category: known }, true);
+  modalReturn = document.activeElement;
+  catLora = l;
+  catDirty = false;
+  paintCategoryEditor();
+  openModal("#loraCat");
+  setTimeout(() => $("#lcInput").focus(), 30);
+}
+
+// ---------------------------------------------------------------- 標籤：chip 立即移除、標籤池點一下加回來
+let tagLora = null, tagDraft = [], tagDirty = false;
+/** 所有 LoRA 的標籤使用次數（標籤池照這個排） */
+function tagPool() {
+  const out = new Map();
+  for (const l of list) for (const t of tagsOf(l)) {
+    const k = t.toLowerCase();
+    const cur = out.get(k) || { tag: t, n: 0 };
+    cur.n += 1;
+    out.set(k, cur);
+  }
+  return [...out.values()].sort((a, b) => b.n - a.n || a.tag.localeCompare(b.tag));
+}
+function paintTagEditor() {
+  const l = tagLora;
+  if (!l) return;
+  $("#ltTitle").textContent = `標籤：${title(l)}`;
+  const chips = tagDraft.map((t) => el("span", { class: "chip" }, t,
+    el("button", {
+      class: "x", type: "button", title: `移除「${t}」`, "aria-label": `移除標籤 ${t}`,
+      onclick: () => { tagDraft = tagDraft.filter((x) => x !== t); tagDirty = true; paintTagEditor(); },
+    }, "×")));
+  $("#ltChips").replaceChildren(...(chips.length ? chips : [el("span", { class: "muted sm" }, "這個 LoRA 還沒有標籤：可以從下面的標籤池點，或在上面的輸入框打新的。")]));
+  const pool = tagPool();
+  const has = new Set(tagDraft.map((t) => t.toLowerCase()));
+  $("#ltPool").replaceChildren(...(pool.length ? pool.slice(0, 400).map(({ tag, n }) => {
+    const on = has.has(tag.toLowerCase());
+    return el("button", {
+      class: "chip" + (on ? " on" : ""), type: "button", disabled: on,
+      title: on ? `「${tag}」已經加了` : `加入「${tag}」`,
+      onclick: () => { tagDraft = cleanTags([...tagDraft, tag]); tagDirty = true; paintTagEditor(); },
+    }, tag, el("span", { class: "n" }, String(n)));
+  }) : [el("span", { class: "muted sm" }, "其他 LoRA 也都還沒有標籤。")]));
+}
+function takeTagInput(flush) {
+  const box = $("#ltNew"), parts = box.value.split(/[,，]/);
+  const rest = flush ? "" : parts.pop();
+  const add = cleanTags(parts);
+  if (add.length) { tagDraft = cleanTags([...tagDraft, ...add]); tagDirty = true; paintTagEditor(); }
+  box.value = rest ?? "";
+}
+function initTagEditor() {
+  $("#ltNew").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); takeTagInput(true); } });
+  $("#ltNew").addEventListener("input", () => { if (/[,，]/.test($("#ltNew").value)) takeTagInput(false); });
+  $("#ltClear").onclick = () => { tagDraft = []; tagDirty = true; paintTagEditor(); };
+  $("#ltSave").onclick = async () => {
+    const l = tagLora;
+    if (!l) return;
+    takeTagInput(true);
+    const tags = cleanTags(tagDraft);
+    const back = modalReturn;
+    modalReturn = null;
+    closeModal("#loraTags");
+    setTimeout(() => { if (back && typeof back.focus === "function") back.focus(); }, 0);
+    tagLora = null;
+    tagDirty = false;
+    await setMeta(l, { tags }, true);
+    toast(tags.length ? `已存 ${tags.length} 個標籤` : "已清空標籤", "ok");
+  };
+  wireModal("#loraTags", { dirty: () => tagDirty && !!tagLora, ask: "標籤還沒儲存，要放棄嗎？", onClose: () => { tagLora = null; } });
 }
 
 async function editTags(l) {
-  const value = prompt("標籤（用逗號分隔；可搜尋與篩選）：", tagsOf(l).join(", "));
-  if (value === null) return;
-  const tags = [...new Set(value.split(/[,，]/).map((s) => s.trim()).filter(Boolean))].slice(0, 60);
-  await setMeta(l, { tags }, true);
+  modalReturn = document.activeElement;
+  tagLora = l;
+  tagDraft = tagsOf(l).slice();
+  tagDirty = false;
+  $("#ltNew").value = "";
+  paintTagEditor();
+  openModal("#loraTags");
+  setTimeout(() => $("#ltNew").focus(), 30);
 }
 
-async function editTriggers(l) {
-  const v = prompt("觸發詞（用逗號分隔）：", (l.triggers || []).join(", "));
-  if (v === null) return;
-  await setMeta(l, { triggers: v.split(",").map((s) => s.trim()).filter(Boolean) }, true);
+// ---------------------------------------------------------------- 大圖查看器（卡片預覽圖點一下／按 Enter）
+function initViewer() {
+  const img = $("#lvImg");
+  if (!img) return;
+  img.addEventListener("click", () => img.classList.remove("blur"));
+  wireModal("#loraView", { onClose: () => img.removeAttribute("src") });
+}
+function openImgView(l) {
+  const url = previewUrl(l);
+  if (!url) {
+    toast("這個 LoRA 還沒有預覽圖：把圖拖到卡片上，或按「換預覽圖」選一張", "err");
+    return;
+  }
+  modalReturn = document.activeElement;
+  $("#lvTitle").textContent = title(l);
+  const img = $("#lvImg");
+  img.src = url;
+  img.classList.toggle("blur", blurOf(l));
+  $("#lvMeta").textContent = [l.name, modelLabel(l), categoryLabel(categoryOf(l)),
+    l.triggers?.length ? "觸發詞：" + l.triggers.join(", ") : "", l.source?.url || ""].filter(Boolean).join("・");
+  openModal("#loraView");
+  setTimeout(() => $("#loraView .minikey")?.focus(), 30);
+}
+// 生成頁的 LoRA 卡匣：名稱旁的 📝 打開我的備註（唯讀也能直接改成想要的內容）
+export function openUserNote(name) {
+  const l = list.find((x) => x.name === name) || app.state?.models?.loras?.find((x) => x.name === name);
+  if (!l) return false;
+  if (!l.user_note) toast("這個 LoRA 還沒有我的備註：到 LoRA 頁按「加備註」寫一段", "err");
+  editUserNote(l);
+  return true;
+}
+/** 有沒有我的備註（生成頁決定要不要顯示 📝） */
+export function userNoteOf(name) {
+  const l = list.find((x) => x.name === name) || app.state?.models?.loras?.find((x) => x.name === name);
+  return l?.user_note || "";
 }
 
-// 用途說明：生圖助手挑 LoRA 時看的那一句。自己寫的會蓋掉助手猜的；清空＝讓助手重新認識
-async function editAgentDesc(l) {
-  const a = l.agent || {};
-  const v = prompt("這個 LoRA 是做什麼用的？一句話（中文、英文都可以）。\n例：把畫面變成雪夜發光的柔焦畫風，適合冬天、夜景。\n清空＝讓助手之後重新認識。", a.desc_zh || a.desc || "");
-  if (v === null) return;
-  const t = v.trim();
-  await setMeta(l, { agent: t ? { ...a, desc: t, desc_zh: t, kind: a.kind || "other", sure: true, src: "user", t: Date.now() / 1000 } : {} }, true);
+// ---------------------------------------------------------------- 綁定站上網址（Civitai；之後可擴充其他站台）
+let bindLora = null, bindInfo = null;
+const SITE_NAME = { civitai: "Civitai" };
+function bindNowText(l) {
+  const s = l.source;
+  if (!s) return "還沒綁定站上網址。手動放進 LoRA 資料夾的模型也可以綁。";
+  return `已綁定 ${SITE_NAME[s.site] || s.site}：模型 #${s.modelId ?? "?"}${s.versionId ? `／版本 #${s.versionId}` : ""}${s.base_model ? `・底模 ${s.base_model}` : ""}`;
 }
+function paintBind(detail) {
+  $("#lbindNow").textContent = bindNowText(bindLora);
+  $("#lbindUnbind").hidden = !bindLora?.source;
+  const box = $("#lbindPreview");
+  const fields = $("#lbindFields");
+  if (!detail) {
+    box.hidden = true;
+    fields.hidden = true;
+    $("#lbindApply").disabled = true;
+    box.replaceChildren();
+    fields.replaceChildren();
+    return;
+  }
+  bindInfo = detail;
+  const now = bindLora || {};
+  const list1 = (v) => (Array.isArray(v) ? v : []).filter((x) => typeof x === "string" && x.trim());
+  box.hidden = false;
+  box.replaceChildren(
+    el("div", { class: "ph" + (detail.cover ? "" : " none") }, detail.cover ? el("img", { class: "ph-img", src: detail.cover, alt: "", loading: "lazy" }) : "沒有封面"),
+    el("div", { class: "lbind-kv" },
+      el("div", {}, el("b", {}, detail.title || "（沒有標題）"), detail.version_name ? `（${detail.version_name}）` : ""),
+      el("div", { class: "muted sm" }, [detail.creator, detail.base_model, detail.type, detail.nsfw ? "成人" : ""].filter(Boolean).join("・")),
+      el("div", { class: "muted sm" }, `模型 #${detail.modelId ?? "?"}${detail.versionId ? `／版本 #${detail.versionId}` : ""}`),
+      el("div", { class: "muted sm" }, list1(detail.tags).length ? "標籤：" + list1(detail.tags).join(", ") : "站上沒有標籤"),
+      el("div", { class: "muted sm" }, list1(detail.triggers).length ? "觸發詞：" + list1(detail.triggers).join(", ") : "站上沒有觸發詞"),
+      detail.description ? el("div", { class: "lbind-desc" }, detail.description) : el("div", { class: "muted sm" }, "站上沒有說明")));
+  // 要套哪些欄位：預設「本來沒有才勾」，已經有的要自己勾（會標「會蓋掉」）
+  const has = (v) => (Array.isArray(v) ? v.length > 0 : !!v);
+  const field = (key, label, hasNow, note) => {
+    const cb = el("input", { type: "checkbox", checked: !hasNow, id: `lbind-${key}` });
+    return el("label", { class: "check", for: `lbind-${key}` }, cb, label, hasNow ? el("span", { class: "keep" }, `（已經有了，勾了會蓋掉${note ? "：" + note : ""}）`) : null);
+  };
+  const rep = (key, label) => {
+    const cb = el("input", { type: "checkbox", id: `lbind-rep-${key}` });
+    return el("label", { class: "check sm", for: `lbind-rep-${key}` }, cb, label);
+  };
+  fields.hidden = false;
+  fields.replaceChildren(
+    el("div", { class: "lbl" }, "要套用到這個 LoRA 的資料（站上的說明和底模會存成關聯資訊）"),
+    field("title", "標題", has(now.title), now.title || ""),
+    field("tags", list1(detail.tags).length ? `標籤（${list1(detail.tags).length} 個，預設合併）` : "標籤（站上沒有）", has(now.tags)),
+    rep("tags", "標籤改成「只用站上的」"),
+    field("triggers", list1(detail.triggers).length ? "觸發詞（預設合併）" : "觸發詞（站上沒有）", has(now.triggers)),
+    rep("triggers", "觸發詞改成「只用站上的」"),
+    field("cover", "封面當預覽圖", has(now.preview || now.local_preview || now.cover_file), "現在的預覽圖"),
+    el("div", { class: "muted sm" }, "分類、預設強度、改用途、我的備註不會被動到。"));
+  $("#lbindApply").disabled = false;
+}
+function initBind() {
+  $("#lbindFetch").onclick = doBindPreview;
+  $("#lbindUrl").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); doBindPreview(); } });
+  $("#lbindApply").onclick = doBindApply;
+  $("#lbindUnbind").onclick = doBindClear;
+  wireModal("#loraBind", { onClose: () => { bindLora = null; bindInfo = null; } });
+}
+async function openBind(l) {
+  if (!(await needBackend("bind"))) return;
+  modalReturn = document.activeElement;
+  bindLora = l;
+  bindInfo = null;
+  const url = srcUrl(l);
+  $("#lbindTitle").textContent = `綁定站上網址：${title(l)}`;
+  $("#lbindUrl").value = url;
+  $("#lbindMsg").textContent = url
+    ? "按「讀取」看站上的資料；已經綁過的話，可以直接換成別的網址。"
+    : "貼上 Civitai 的模型頁或版本頁網址（例：https://civitai.com/models/123456?modelVersionId=789），按「讀取」先看會抓到什麼。";
+  paintBind(null);
+  openModal("#loraBind");
+  setTimeout(() => $("#lbindUrl").focus(), 30);
+}
+async function doBindPreview() {
+  if (!bindLora) return;
+  const url = $("#lbindUrl").value.trim();
+  if (!url) { toast("先貼上模型頁網址", "err"); return; }
+  const btn = $("#lbindFetch");
+  btn.disabled = true;
+  $("#lbindMsg").textContent = "讀取中…";
+  try {
+    const r = await api("/api/loras/bind", { json: { name: bindLora.name, url } });
+    // 用剛讀到的資料當「現在有什麼」的參考，但已經存下來的還是以本機為準
+    paintBind(r.preview);
+    $("#lbindMsg").textContent = "讀到了。勾選要套用的欄位，再按「套用」。";
+  } catch (e) {
+    paintBind(null);
+    $("#lbindMsg").textContent = "讀取失敗：" + e.message;
+    toast(e.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+}
+async function doBindApply() {
+  const l = bindLora;
+  if (!l || !bindInfo) return;
+  const url = $("#lbindUrl").value.trim();
+  const val = (sel) => !!$(sel)?.checked;
+  const fields = { title: val("#lbind-title"), tags: val("#lbind-tags"), triggers: val("#lbind-triggers"), cover: val("#lbind-cover") };
+  const replace = { tags: val("#lbind-rep-tags"), triggers: val("#lbind-rep-triggers") };
+  if (!Object.values(fields).some(Boolean)) {
+    toast("沒有勾任何要套用的欄位：勾一項，或直接按取消", "err");
+    return;
+  }
+  const btn = $("#lbindApply");
+  btn.disabled = true;
+  $("#lbindMsg").textContent = "套用中…（抓封面要一點時間）";
+  try {
+    const r = await api("/api/loras/bind", { json: { name: l.name, url, apply: true, fields, replace }, timeout: 120000 });
+    applyMeta(l, r.meta || {});
+    modalReturn = null;
+    closeModal("#loraBind");
+    bindLora = null;
+    bindInfo = null;
+    await app.refreshState();
+    fillFilters();
+    renderPage(true);
+    const warns = r.warnings || [];
+    if (warns.length) toast(`已綁定，但有 ${warns.length} 項要注意：\n` + warns.join("\n"), "err");
+    else toast(`已綁定「${title(l)}」到站上的模型頁`, "ok");
+  } catch (e) {
+    $("#lbindMsg").textContent = "套用失敗：" + e.message;
+    toast(e.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+}
+async function doBindClear() {
+  const l = bindLora;
+  if (!l?.source) return;
+  if (!confirm(`解除「${title(l)}」的網址綁定？\n\n已經抓下來的標題、標籤、觸發詞、預覽圖、我的備註都會留著，只是不再連到那個模型頁。`)) return;
+  try {
+    applyMeta(l, await api("/api/loras/bind/clear", { json: { name: l.name } }));
+    delete l.source;
+    for (const x of [list.find((y) => y.name === l.name), app.state?.models?.loras?.find((y) => y.name === l.name)]) if (x) delete x.source;
+    paintBind(null);
+    await app.refreshState();
+    fillFilters();
+    renderPage(true);
+    toast("已解除綁定", "ok");
+  } catch (e) { toast(e.message, "err"); }
+}
+
 
 // ---------------------------------------------------------------- 換預覽圖（2026-11-17）
 // 後端縮成長邊 640 的 JPEG 存進 previews\custom_<雜湊>.jpg；原本的預覽圖（C 站抓的）記著，按「還原」換回去
@@ -416,15 +937,17 @@ function renderPicker() {
       g.append(el("div", { class: cls("card pick lrow"), onclick: pick },
         ck, ph(l),
         el("div", { class: "bd" },
-          el("div", { class: "t" }, (l.fav ? "★ " : "") + title(l), modelLabel(l) ? el("span", { class: "badge fam" }, modelLabel(l)) : null, hadTag),
-          l.triggers?.length ? el("div", { class: "trig", title: l.triggers.join(", ") }, l.triggers.slice(0, 6).join(", ")) : null,
-          l.note ? el("div", { class: "st", title: l.note }, l.note) : null)));
+          el("div", { class: "t" }, tipLine(el("span", { class: "clamp-title" }, (l.fav ? "★ " : "") + title(l)), title(l)),
+            modelLabel(l) ? el("span", { class: "badge fam" }, modelLabel(l)) : null, hadTag),
+          l.triggers?.length ? tipLine(el("div", { class: "trig" }, "觸發詞：" + l.triggers.slice(0, 6).join(", ")), l.triggers.join(", ")) : null,
+          l.note ? clampLine(l.note, "st clamp-desc pre") : null)));
       continue;
     }
     g.append(el("div", { class: cls("card pick"), onclick: pick },
       ck, ph(l, { style: "aspect-ratio:1" }),
-      el("div", { class: "bd" }, el("div", { class: "t" }, title(l), hadTag), l.triggers?.length ? el("div", { class: "trig" }, l.triggers.slice(0, 4).join(", ")) : null,
-        l.note ? el("div", { class: "pick-note", title: l.note }, l.note) : null)));
+      el("div", { class: "bd" }, el("div", { class: "t" }, tipLine(el("span", { class: "clamp-title" }, title(l)), title(l)), hadTag),
+        l.triggers?.length ? clampLine("觸發詞：" + l.triggers.slice(0, 4).join(", "), "trig clamp-desc pre") : null,
+        l.note ? clampLine(l.note, "st clamp-desc pre") : null)));
   }
   pickShown = Math.min(matches.length, pickShown + 80);
   if (pickShown < matches.length) g.append(el("button", { class: "akey sm", type: "button", onclick: () => renderPicker() }, `載入更多（${matches.length - pickShown} 個）`));

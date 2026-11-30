@@ -1908,6 +1908,63 @@
   </div>
 </div>
 
+<!-- LoRA 大圖查看器（2026-11-30）：卡片上的預覽圖點一下放大；Esc、點遮罩、右上角都能關 -->
+<div class="modal" id="loraView" hidden>
+  <div class="lbview">
+    <div class="row between"><b id="lvTitle"></b><button class="minikey red" data-close data-ic="power" type="button" aria-label="關閉"></button></div>
+    <div class="lbview-img"><img id="lvImg" alt=""></div>
+    <div class="muted sm" id="lvMeta"></div>
+  </div>
+</div>
+
+<!-- 多行文字編輯（改用途、我的備註、觸發詞共用）：prompt() 只有一行，太難寫 -->
+<div class="modal" id="loraTextEditor" hidden>
+  <div class="dialog wide">
+    <div class="row between"><b id="lteTitle">編輯</b><button class="minikey red" data-close data-ic="power" type="button" aria-label="關閉"></button></div>
+    <div class="muted sm" id="lteHint"></div>
+    <textarea id="lteText" class="lte-text" rows="9" spellcheck="false" aria-label="內容"></textarea>
+    <div class="row gap"><span class="grow"></span><button class="akey" id="lteCancel" type="button" data-close>取消</button><button class="akey go" id="lteSave" type="button">儲存</button></div>
+  </div>
+</div>
+
+<!-- 分類：列出現成的（內建＋自訂）分類，也可以直接打新的 -->
+<div class="modal" id="loraCat" hidden>
+  <div class="dialog">
+    <div class="row between"><b id="lcTitle">分類</b><button class="minikey red" data-close data-ic="power" type="button" aria-label="關閉"></button></div>
+    <div class="muted sm">點下面的分類套用，或直接打字（打新的就是自訂分類）。清空＝自動分類。</div>
+    <input type="text" id="lcInput" list="lcList" maxlength="24" autocomplete="off" placeholder="例：畫風、角色、服裝…也可以自己取" aria-label="分類名稱">
+    <datalist id="lcList"></datalist>
+    <div class="cat-grid" id="lcGrid"></div>
+    <div class="row gap"><span class="grow"></span><button class="akey" id="lcCancel" type="button" data-close>取消</button><button class="akey go" id="lcSave" type="button">儲存</button></div>
+  </div>
+</div>
+
+<!-- 標籤：已選的 chip 點 × 马上移除，下面的標籤池按使用次數排、點一下就加回來 -->
+<div class="modal" id="loraTags" hidden>
+  <div class="dialog wide">
+    <div class="row between"><b id="ltTitle">標籤</b><button class="minikey red" data-close data-ic="power" type="button" aria-label="關閉"></button></div>
+    <div class="muted sm">點標籤上的 × 移除；下面的標籤池照使用次數排，點一下就能加回這個 LoRA。輸入框可以一次貼好幾個（逗號分隔）。</div>
+    <div class="chips lt-chips" id="ltChips"></div>
+    <input type="text" id="ltNew" autocomplete="off" placeholder="輸入標籤，按 Enter 加入（可用逗號一次加多個）" aria-label="新增標籤">
+    <div class="lbl">標籤池（點一下加入）</div>
+    <div class="tagpool" id="ltPool"></div>
+    <div class="row gap"><button class="akey sm" id="ltClear" type="button">全部清空</button><span class="grow"></span><button class="akey" id="ltCancel" type="button" data-close>取消</button><button class="akey go" id="ltSave" type="button">儲存</button></div>
+  </div>
+</div>
+
+<!-- 綁定站上網址（目前支援 Civitai）：先讀取預覽，勾要套用的欄位才寫入 -->
+<div class="modal" id="loraBind" hidden>
+  <div class="dialog wide">
+    <div class="row between"><b id="lbindTitle">綁定站上網址</b><button class="minikey red" data-close data-ic="power" type="button" aria-label="關閉"></button></div>
+    <div class="muted sm" id="lbindNow"></div>
+    <div class="row gap wrap"><input type="url" id="lbindUrl" class="grow" autocomplete="off" placeholder="貼上 Civitai 模型頁或版本頁網址，例：https://civitai.com/models/123456?modelVersionId=789" aria-label="模型頁網址"><button class="akey" id="lbindFetch" type="button">讀取</button></div>
+    <div class="muted sm" id="lbindMsg"></div>
+    <div class="lbind-preview" id="lbindPreview" hidden></div>
+    <div class="lbind-fields" id="lbindFields" hidden></div>
+    <div class="row gap wrap"><button class="akey sm warn" id="lbindUnbind" type="button" hidden>解除綁定</button><span class="grow"></span><button class="akey" id="lbindCancel" type="button" data-close>取消</button><button class="akey go" id="lbindApply" type="button" disabled>套用</button></div>
+  </div>
+</div>
+
 <div class="modal" id="maskModal" hidden>
   <div class="mask-ui">
     <div class="mask-bar">

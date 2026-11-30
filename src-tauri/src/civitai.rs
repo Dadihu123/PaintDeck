@@ -66,6 +66,37 @@ pub fn img_small(url: &str, width: u32) -> String {
         .into_owned()
 }
 
+static BR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<\s*br\s*/?\s*>|</\s*(p|div|li)\s*>").unwrap());
+static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<[^>]*>").unwrap());
+
+/// C 站回來的說明是 HTML（標籤、&amp; 這類實體）：轉成純文字、長度截斷。
+/// 只當「站上的參考說明」顯示與存檔，不會進提示詞、也不會蓋掉使用者自己的備註
+pub fn html_text(html: &str, max: usize) -> String {
+    let s = BR.replace_all(html, "\n");
+    let s = TAG.replace_all(&s, " ");
+    let s = s
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'");
+    let lines: Vec<String> = s
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|l| !l.is_empty())
+        .collect();
+    let text = lines.join("\n");
+    if text.chars().count() > max {
+        let cut: String = text.chars().take(max).collect();
+        let cut = cut.trim_end();
+        format!("{cut}…")
+    } else {
+        text
+    }
+}
+
 /// Python round(x, 1)（從精確的二進位值四捨五入，剛好一半取偶數）
 fn round1(x: f64) -> f64 {
     format!("{x:.1}").parse().unwrap_or(x)
@@ -228,6 +259,124 @@ impl Civitai {
             return Err(format!("Civitai 回應 {}：{body}", status.as_u16()));
         }
         r.json().await.map_err(|e| net_err(e, url))
+    }
+
+    // ------------------------------------------------------------ 綁定站上網址（已有 LoRA ←→ C 站模型頁）
+    /// 用版本編號直接查一個版本（Civitai 的 /model-versions/{id}；回應裡有 modelId，可以回頭查整個模型）
+    pub async fn version_raw(&self, version_id: i64) -> Result<Value, String> {
+        self.get_json(&format!("{API}/model-versions/{version_id}"), &[])
+            .await
+    }
+
+    /// 綁定用：照 modelId／versionId 抓一次 C 站的模型資訊（標題、版本、底模、標籤、觸發詞、封面、說明）。
+    /// **不寫資料庫**，要不要套用、套哪些欄位由網頁決定（api_misc::lora_bind）。
+    /// versionId 指定了就一定要那個版本；沒指定＝最新版本（/models 回應的第一個）。
+    pub async fn model_detail(&self, model_id: i64, version_id: Option<i64>) -> Result<Value, String> {
+        let m = self.get_json(&format!("{API}/models/{model_id}"), &[]).await?;
+        let versions = m["modelVersions"].as_array().cloned().unwrap_or_default();
+        let v = match version_id {
+            Some(id) => match versions
+                .iter()
+                .find(|v| v.get("id").and_then(Value::as_i64) == Some(id))
+                .cloned()
+            {
+                Some(v) => v,
+                // 舊版本不一定放在 /models 的回應裡：直接查那個版本
+                None => self
+                    .version_raw(id)
+                    .await
+                    .map_err(|e| format!("找不到版本 #{id}：{e}"))?,
+            },
+            None => versions
+                .first()
+                .cloned()
+                .ok_or_else(|| "這個模型頁沒有版本資料".to_string())?,
+        };
+        let head = |s: Option<&str>, n: usize| -> String {
+            html_text(s.unwrap_or(""), n)
+        };
+        let tags: Vec<Value> = m["tags"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(20)
+            .cloned()
+            .collect();
+        let triggers: Vec<Value> = v["trainedWords"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(40)
+            .cloned()
+            .collect();
+        let imgs: Vec<&Value> = v["images"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|i| is_image(i))
+            .collect();
+        // 封面：尺度最低的那張（跟下載時挑預覽圖一樣的規則）
+        let pick = imgs
+            .iter()
+            .min_by_key(|i| i.get("nsfwLevel").and_then(Value::as_i64).unwrap_or(1));
+        let cover = pick
+            .and_then(|i| i.get("url").and_then(Value::as_str))
+            .map(|u| img_small(u, 640));
+        let cover_nsfw = pick
+            .and_then(|i| i.get("nsfwLevel").and_then(Value::as_i64))
+            .unwrap_or(1);
+        // 說明：版本自己寫的優先，沒有就用模型頁的（C 站給的是 HTML，這裡轉成純文字）
+        let desc = match (
+            v["description"].as_str().filter(|s| !s.trim().is_empty()),
+            m["description"].as_str(),
+        ) {
+            (Some(d), _) => head(Some(d), 1500),
+            (None, Some(d)) => head(Some(d), 1500),
+            _ => String::new(),
+        };
+        let vid = v["id"].as_i64();
+        let url = match vid {
+            Some(id) => format!("https://civitai.com/models/{model_id}?modelVersionId={id}"),
+            None => format!("https://civitai.com/models/{model_id}"),
+        };
+        Ok(json!({
+            "site": "civitai",
+            "modelId": m["id"].as_i64().unwrap_or(model_id),
+            "versionId": vid,
+            "version_name": v.get("name").cloned().unwrap_or(Value::Null),
+            "title": m["name"].cloned().unwrap_or(Value::Null),
+            "type": m.get("type").cloned().unwrap_or(Value::Null),
+            "nsfw": m.get("nsfw").cloned().unwrap_or(Value::Null),
+            "base_model": v.get("baseModel").cloned().unwrap_or(Value::Null),
+            "tags": tags,
+            "triggers": triggers,
+            "description": desc,
+            "cover": cover,
+            "cover_nsfw": cover_nsfw,
+            "url": url,
+            "creator": m["creator"]["username"].cloned().unwrap_or(Value::Null),
+        }))
+    }
+
+    /// 下載一張圖（綁定時把站上的封面抓下來當預覽圖）。只收 https、上限 24 MB
+    pub async fn fetch_image(&self, url: &str) -> Result<Vec<u8>, String> {
+        if !url.starts_with("https://") {
+            return Err("只接受 https 的圖片網址".into());
+        }
+        let r = self
+            .http
+            .get(img_small(url, 640))
+            .timeout(Duration::from_secs(60))
+            .send()
+            .await
+            .map_err(|e| net_err(e, url))?
+            .error_for_status()
+            .map_err(|e| net_err(e, url))?;
+        let b = r.bytes().await.map_err(|e| net_err(e, url))?;
+        if b.len() > 24 * 1024 * 1024 {
+            return Err("站上的封面圖太大（超過 24 MB）".into());
+        }
+        Ok(b.to_vec())
     }
 
     pub fn subdir(&self, base: &str) -> PathBuf {
@@ -519,6 +668,17 @@ impl Civitai {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 綁定網址時把 C 站模型頁的說明（HTML）轉成純文字：標籤、實體、多餘空白都收掉，太長截斷
+    #[test]
+    fn html_text_strips_tags_and_entities() {
+        let html = "<p>A <b>soft</b> style</p><p>watercolor &amp; ink<br/>night</p>";
+        assert_eq!(html_text(html, 200), "A soft style\nwatercolor & ink\nnight");
+        assert_eq!(html_text("   ", 10), "");
+        let long = html_text(&"字".repeat(30), 10);
+        assert_eq!(long.chars().count(), 11); // 10 個字 + 一個刪節號
+        assert!(long.ends_with('…'));
+    }
 
     /// 下載中心選了版本裡的第二個檔：要抓那個檔，不是主要檔；沒指定、指定的不存在＝主要檔
     #[test]

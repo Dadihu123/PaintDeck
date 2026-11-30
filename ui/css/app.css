@@ -276,7 +276,7 @@ input[type=range]:focus-visible { outline-offset: 0; }
 .card .badge.src { background: var(--key-dark); color: var(--ph-green); }
 .card .badge.no { background: #4a3a1d; color: var(--warn); }
 .card .badge.paid { background: #4a2a5a; color: #e8c4ff; }
-.card .hub-desc { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.card .hub-desc { display: -webkit-box; -webkit-line-clamp: var(--clamp-desc); -webkit-box-orient: vertical; overflow: hidden; }
 .card .bd select.sm { max-width: 100%; }
 .card .ph.none { aspect-ratio: auto; min-height: 44px; }  /* 魔塔的搜尋結果幾乎都沒有封面：不要佔一大塊 */
 #hubFam { max-width: 260px; }
@@ -500,6 +500,10 @@ details.pe textarea, details.pe input[type=text] { font: 13px/1.5 var(--f-ui); }
 .lora-item.two > input[type=number] { grid-column: 3; grid-row: 2; }
 .lora-item.two > .lx ~ .icon { grid-column: 4; grid-row: 2; }
 .lora-item.two > .lora-note { grid-row: 3; margin-left: 28px; }
+.lora-item.two .nm-row { display: flex; align-items: flex-start; gap: 4px; min-width: 0; }
+.lora-item.two .nm-row > .nm { min-width: 0; flex: 1 1 auto; }
+.lora-item .lnote { flex: none; font-size: 11px; line-height: 1; padding: 1px 2px; opacity: .85; }
+.lora-item .lnote:hover { opacity: 1; }
 .lora-item.two .nm { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; line-height: 1.3; }
 .lora-item.two .fn { font: 10.5px/1.3 var(--f-data); color: var(--label-dim); overflow-wrap: anywhere; font-weight: 400; }
 .trig-chips .chips { margin-top: 4px; }
@@ -735,7 +739,9 @@ input.flip-in.go { animation: flipit .28s ease-in-out; }
 .hub-view-imgs img { display: block; width: 100%; border-radius: 4px; background: var(--viewer); }
 .hub-view-imgs img.blur { filter: blur(18px); cursor: pointer; }
 .card .bd { padding: 8px 4px 2px; display: flex; flex-direction: column; gap: 4px; flex: 1; }
-.card .t { font-weight: 700; font-size: 13px; line-height: 1.3; }
+.card .t { font-weight: 700; font-size: 13px; line-height: 1.3; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; }
+.card .t > .clamp-title { flex: 1 1 auto; min-width: 4em; }
+.card.lrow .t > .clamp-title { flex: 1 1 auto; }
 .card .trig { font: 12px/1.4 var(--f-data); color: var(--warn); word-break: break-word; }
 .card .st { font-size: 11px; color: var(--label-dim); }
 .card .ft { display: flex; gap: 6px; align-items: center; margin-top: auto; padding-top: 6px; flex-wrap: wrap; }
@@ -2408,3 +2414,117 @@ html.solo .side-nav { display: none; }
   .side-nav :is(.sn-name, .sn-lbl) { display: none; }
   .sn-ver { padding-inline: 0; font-size: .6rem; text-align: center; overflow-wrap: anywhere; }
 }
+
+/* =====================================================================================
+   浮動捲軸（2026-11-30 使用者：「整体美化所有的滚动条」）
+   - Chromium／WebView2／WebKitGTK（Tauri 用它們）走 ::-webkit-scrollbar；Firefox／Linux 走
+     scrollbar-width／scrollbar-color（@supports not selector(::-webkit-scrollbar) 才生效）。
+   - 顏色全部吃主題變數（--key-side／--label-dim／--acc），明暗主題自動跟著換。
+   - 尺寸固定 px，100%／125%／150% 縮放不會忽粗忽細；滑塊用「透明邊框 + padding-box」做出圓角細條，
+     不會蓋住內容（捲軸佔的寬度和平常一樣，只是外觀換掉）。
+   - 原本故意藏捲軸的地方（.dock-zbar 的橫向分頁條、posewear 自己的 tab 條）保持隱藏，不強加。
+   ===================================================================================== */
+::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: var(--key-side); background-clip: padding-box; border: 3px solid transparent;
+  border-radius: 8px; min-height: 28px;
+}
+::-webkit-scrollbar-thumb:hover { background: var(--label-dim); background-clip: padding-box; }
+::-webkit-scrollbar-thumb:active { background: var(--acc); background-clip: padding-box; }
+::-webkit-scrollbar-corner { background: transparent; }
+/* 內層小區塊（下拉選單、提示詞框、標籤池…）細一點，不要吃掉版面 */
+:is(select, textarea, .hl-wrap, .tagpool, .ag-loras, .tl-list, .lb-side, .lib-side, .dock-zbody)::-webkit-scrollbar { width: 10px; height: 10px; }
+:is(select, textarea, .hl-wrap, .tagpool, .ag-loras, .tl-list, .lb-side, .lib-side, .dock-zbody)::-webkit-scrollbar-thumb { border-width: 3px; border-radius: 7px; }
+/* 深色主題：軌道透一點，滑塊亮一點，才看得出在哪 */
+:root[data-theme="dark"] ::-webkit-scrollbar-track { background: rgba(0,0,0,.18); border-radius: 8px; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) ::-webkit-scrollbar-track { background: rgba(0,0,0,.18); border-radius: 8px; } }
+
+@supports not selector(::-webkit-scrollbar) {
+  :root { scrollbar-width: thin; scrollbar-color: var(--key-side) transparent; }
+  * { scrollbar-width: thin; scrollbar-color: var(--key-side) transparent; }
+  .dock-zbar { scrollbar-width: none; }
+}
+/* 主清單預留捲軸寬度：清單變長／篩選變少時內容不會左右跳 */
+.lib-scroll { scrollbar-gutter: stable; }
+/* 原本就故意隱藏的橫向條：維持隱藏（Chromium 也要一起關掉） */
+.dock-zbar { scrollbar-width: none; }
+.dock-zbar::-webkit-scrollbar { width: 0; height: 0; display: none; }
+
+/* =====================================================================================
+   卡片文字行數上限（2026-11-30）
+   行數只在這一組 CLAMP 常數（ui/js/util.js 的 CLAMP）改：util.js 開站時寫進下面兩個變數。
+   ===================================================================================== */
+:root { --clamp-title: 2; --clamp-desc: 3; }
+.clamp-title, .clamp-desc {
+  display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden;
+  overflow-wrap: anywhere; word-break: break-word;
+}
+.clamp-title { -webkit-line-clamp: var(--clamp-title); }
+.clamp-desc { -webkit-line-clamp: var(--clamp-desc); }
+.clamp-desc.pre { white-space: pre-wrap; }
+
+/* =====================================================================================
+   浮層提示與大圖快看（ui/js/util.js 的 tipFor／peekFor 產生）
+   掛在 body 上、position:fixed，所以不會被卡片的 overflow:hidden 裁掉。
+   ===================================================================================== */
+.float-tip {
+  position: fixed; z-index: 200; top: 0; left: 0; max-width: min(48ch, 380px);
+  padding: 7px 10px; border-radius: 6px; background: var(--case); color: var(--label);
+  border: 1px solid var(--case-lo); box-shadow: 0 1px 0 var(--case-hi) inset, 0 8px 22px rgba(0,0,0,.45);
+  font: 12px/1.5 var(--f-ui); white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: none;
+}
+.float-tip.as-img { padding: 4px; max-width: none; background: var(--bezel); border-color: var(--key-dark-side); }
+.float-tip.as-img img { display: block; max-width: min(52vw, 520px); max-height: 62vh; border-radius: 4px; }
+.float-tip.as-img img.blur { filter: blur(18px); }
+
+/* =====================================================================================
+   LoRA 卡片上多出來的編輯入口（2026-11-30：分類／標籤彈窗、我的備註、綁定網址、大圖查看）
+   ===================================================================================== */
+.lora-user-note { font-size: 11px; line-height: 1.45; color: var(--ok); }
+.lora-user-note::before { content: "📝 "; }
+.card .t .clamp-title, .card.lrow .t.clamp-title { min-width: 0; }
+.lora-src { display: inline-flex; align-items: center; gap: 3px; }
+
+/* 大圖查看器 */
+.lbview { width: min(1100px, 100%); max-height: 94vh; display: flex; flex-direction: column; gap: 8px;
+  background: var(--case); border-radius: 12px; padding: 10px 14px 12px;
+  box-shadow: 0 1px 0 var(--case-hi) inset, 0 4px 0 var(--case-lo), 0 24px 50px rgba(0,0,0,.55); }
+.lbview > .row.between > b { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; padding-right: 8px; }
+.lbview-img { flex: 1; min-height: 0; display: grid; place-items: center; background: var(--viewer); border-radius: 8px; padding: 6px; overflow: auto; }
+.lbview-img img { max-width: 100%; max-height: 78vh; object-fit: contain; border-radius: 4px; }
+.lbview-img img.blur { filter: blur(22px); cursor: pointer; }
+.lbview-img img.blur:hover { filter: none; }
+
+/* 多行文字編輯框 */
+.lte-text { width: 100%; min-height: 180px; max-height: 56vh; resize: vertical; padding: 8px 10px; border-radius: 6px;
+  border: 1px solid var(--field-line); background: var(--field); color: var(--label); font: 13px/1.65 var(--f-ui); }
+
+/* 分類挑選 */
+.cat-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+.cat-grid .chip { font-size: 12px; }
+.cat-grid .chip.auto { border: 1px dashed var(--acc); }
+.cat-grid .chip.on { background: var(--acc); color: #fff; }
+
+/* 標籤編輯：已選 chip 與標籤池 */
+.lt-chips { min-height: 34px; padding: 4px; border-radius: 6px; background: var(--case-2); }
+.lt-chips .chip { display: inline-flex; align-items: center; gap: 5px; }
+.lt-chips .chip .x { border: 0; background: transparent; color: inherit; cursor: pointer; font-size: 13px; line-height: 1; padding: 0 1px; }
+.lt-chips .chip .x:hover { color: var(--err); }
+.tagpool { display: flex; flex-wrap: wrap; gap: 5px; max-height: 34vh; overflow-y: auto; padding: 6px; border-radius: 6px; background: var(--case-2); }
+.tagpool .chip { font-size: 11px; padding: 3px 7px 2px; }
+.tagpool .chip .n { color: var(--label-dim); font-size: 10px; margin-left: 4px; }
+.tagpool .chip:disabled { opacity: .45; cursor: default; }
+
+/* 綁定站上網址：封面縮圖不在 .card 裡，.card .ph 的定位規則吃不到，這裡要自己給 */
+.lbind-preview { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 10px; align-items: start; }
+.lbind-preview .ph { position: relative; width: 100%; aspect-ratio: 3/4; overflow: hidden; border-radius: 4px;
+  background: var(--viewer) center/cover no-repeat; display: grid; place-items: center; color: #8d8574; font-size: 12px; }
+.lbind-preview .ph .ph-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.lbind-kv { font-size: 12px; line-height: 1.6; }
+.lbind-kv b { color: var(--label); }
+.lbind-desc { max-height: 12em; overflow-y: auto; white-space: pre-wrap; font-size: 12px; color: var(--label-dim); background: var(--field); border-radius: 4px; padding: 6px 8px; }
+.lbind-fields { display: grid; gap: 2px; }
+.lbind-fields label { font-size: 12px; font-weight: 600; }
+.lbind-fields .keep { color: var(--warn); font-weight: 400; }
+@media (max-width: 620px) { .lbind-preview { grid-template-columns: 1fr; } }

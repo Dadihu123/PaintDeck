@@ -2,7 +2,7 @@
 // 來源（C 站／魔塔／RunningHub）→ 種類（LoRA、主模型、VAE、工作流）→ 關鍵字、底模（站內的家族）、排序 → 卡片。
 // 下載進度：C 站的 LoRA 走 civitai.rs（ws 的 download 事件，key＝版本編號），其他走 /api/models/downloads（輪詢）。
 // 工作流：匯入生圖站（/api/hub/workflow 拿檔 → 設定頁的工作流匯入）；RunningHub 的還可以「在 RunningHub 跑」（花錢，先試算再問）。
-import { $, $$, el, api, toast, fmtN, fmtBytes, store, openModal, makeDrop, pickFile, uploadFile } from "./util.js";
+import { $, $$, el, api, toast, fmtN, fmtBytes, store, openModal, makeDrop, pickFile, uploadFile, tipFor, peekFor } from "./util.js";
 import { app } from "./state.js";
 import * as models from "./models.js";
 
@@ -196,22 +196,29 @@ function badges(it) {
 
 function card(it) {
   const blur = app.state?.settings?.blur_nsfw && it.cover && (it.cover_nsfw || 1) > 1;
-  const c = { it, ft: el("div", { class: "ft" }), trig: el("div", { class: "trig" }), sel: null };
+  const c = { it, ft: el("div", { class: "ft" }), trig: el("div", { class: "trig clamp-desc" }), sel: null };
   const stat = [it.author, it.downloads ? (it.source === "runninghub" ? `跑過 ${fmtN(it.downloads)} 次` : `下載 ${fmtN(it.downloads)}`) : "", it.gens ? `生圖 ${fmtN(it.gens)}` : "",
     it.likes ? `👍 ${fmtN(it.likes)}` : "", it.size ? fmtBytes(it.size) : ""].filter(Boolean).join("・");
+  // 標題、說明都套行數上限（CLAMP），滑過看完整內容：卡片是 overflow:hidden，原生 title 會被裁掉
+  const titleText = String(it.name || it.id || "");
   const body = el("div", { class: "bd" },
-    el("div", { class: "t" }, it.name || it.id),
+    el("div", { class: "t" }, tipFor(el("span", { class: "clamp-title" }, titleText), () => titleText)),
     el("div", { class: "st" }, stat),
     badges(it));
   if (it.source === "civitai" && it.kind !== "workflow") civitaiPart(c, body);
   else if (it.source === "modelscope") msPart(c, body);
   else flowPart(c);
-  if (it.description) body.append(el("div", { class: "st hub-desc", title: it.description }, it.description));
+  if (it.description) body.append(tipFor(el("div", { class: "st hub-desc clamp-desc pre" }, it.description), () => it.description));
+  tipFor(c.trig, () => c.trig.textContent);
   body.append(c.trig, c.ft);
-  return el("div", { class: "card" },
-    el("div", { class: "ph" + (blur ? " blur" : "") + (it.cover ? " zoom" : " none"), style: it.cover ? `background-image:url('${String(it.cover).replace(/'/g, "%27")}')` : "",
-      title: it.cover ? "看樣張大圖" : "", onclick: it.cover ? () => view(it) : null }, it.cover ? "" : "沒有預覽圖"),
-    body);
+  const phBox = el("div", { class: "ph" + (blur ? " blur" : "") + (it.cover ? " zoom" : " none"), style: it.cover ? `background-image:url('${String(it.cover).replace(/'/g, "%27")}')` : "",
+    // 有封面：點一下開樣張大圖、滑過先看大圖（原生 title 會和浮層打架，改用 aria-label）；沒封面就沒有入口
+    role: it.cover ? "button" : null, tabindex: it.cover ? "0" : null, "aria-label": it.cover ? "看樣張大圖" : null,
+    onclick: it.cover ? () => view(it) : null,
+    onkeydown: it.cover ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); view(it); } } : null }, it.cover ? "" : "沒有預覽圖");
+  // 滑過封面直接看大圖（不用點開視窗）
+  if (it.cover) peekFor(phBox, () => it.cover, { blur: () => !!blur });
+  return el("div", { class: "card" }, phBox, body);
 }
 
 /** 點封面：樣張大圖（C 站、魔塔最多 6 張）、觸發詞、說明，跟在網站上點進模型頁差不多 */

@@ -530,6 +530,8 @@ pub fn router(app: Shared) -> Router {
         .route("/api/charsheet/tags", post(api_charsheet::tags))
         .route("/api/charsheet/spec", post(api_charsheet::spec))
         .route("/api/loras/meta", post(api_misc::lora_meta))
+        .route("/api/loras/bind", post(api_misc::lora_bind))
+        .route("/api/loras/bind/clear", post(api_misc::lora_bind_clear))
         .route("/api/loras/delete", post(api_misc::lora_delete))
         .route("/api/loras/preview", post(api_misc::lora_preview_upload))
         .route("/api/loras/preview/set", post(api_misc::lora_preview_set))

@@ -231,6 +231,8 @@ pub async fn lora_meta(State(app): State<Shared>, Body(body): Body) -> ApiResult
         .unwrap_or_default();
     for k in [
         "triggers", "strength", "note", "category", "tags", "fav", "title", "min", "max", "slider", "agent",
+        // 2026-11-30：「我的備註」（只給使用者自己看，不進提示詞）和「綁定的站上網址」來源
+        "user_note", "source",
     ] {
         if let Some(v) = body.get(k) {
             meta.insert(k.into(), v.clone());
@@ -238,6 +240,183 @@ pub async fn lora_meta(State(app): State<Shared>, Body(body): Body) -> ApiResult
     }
     let meta = Value::Object(meta);
     app.db.set_lora_meta(name, &meta)?;
+    ok(meta)
+}
+
+// ---------------------------------------------------------------- 綁定站上網址（2026-11-30）
+/// 使用者貼進來的網址 → (modelId, versionId)。目前只認 Civitai：模型頁、帶 modelVersionId 的版本頁、
+/// /model-versions/ 版本頁、下載網址（/api/download/models/）。之後要加 Hugging Face／ModelScope 時擴充這裡，
+/// 沒實作的站台回看得懂的錯誤，不假裝綁得上。
+pub(crate) fn parse_model_url(raw: &str) -> Result<(Option<i64>, Option<i64>), String> {
+    let url = raw.trim();
+    if url.is_empty() {
+        return Err("先貼上模型頁的網址".into());
+    }
+    let start = url
+        .find("://")
+        .ok_or_else(|| "網址要貼完整的（開頭是 https://）".to_string())?
+        + 3;
+    let rest = &url[start..];
+    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = rest[..host_end].to_ascii_lowercase();
+    let host = authority.rsplit('@').next().unwrap_or("").split(':').next().unwrap_or("");
+    let tail = &rest[host_end..];
+    if host != "civitai.com" && host != "www.civitai.com" {
+        return Err(format!(
+            "目前只支援 Civitai 的模型頁／版本頁網址（貼進來的是「{host}」）。Hugging Face、ModelScope 之後才會支援。"
+        ));
+    }
+    let num = |s: &str| -> Option<i64> { s.parse::<i64>().ok().filter(|n| *n > 0) };
+    let path = tail.split(['?', '#']).next().unwrap_or("");
+    let seg: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let query = tail.split('?').nth(1).unwrap_or("");
+    let version_q = query.split('&').find_map(|kv| {
+        let (k, v) = kv.split_once('=')?;
+        if !k.eq_ignore_ascii_case("modelVersionId") {
+            return None;
+        }
+        num(v.split('#').next().unwrap_or(v))
+    });
+    let (model, version) = match seg.as_slice() {
+        ["models", id, ..] => (num(id), version_q),
+        ["model-versions", id, ..] => (None, num(id)),
+        ["api", "download", "models", id, ..] => (None, num(id)),
+        _ => (None, None),
+    };
+    if model.is_none() && version.is_none() {
+        return Err(
+            "看不懂這個 Civitai 網址：要貼模型頁（/models/123456）或版本頁（/models/123456?modelVersionId=789、/model-versions/789）"
+                .into(),
+        );
+    }
+    Ok((model, version))
+}
+
+/// 只留字串、去掉空白與空的（標籤、觸發詞這種清單）
+fn str_list(v: &Value) -> Vec<String> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// 把 incoming 併進 existing：忽略大小寫去重、保留原本的順序，最多 60 個
+fn merge_list(existing: Vec<String>, incoming: Vec<String>) -> Vec<Value> {
+    let mut seen: std::collections::HashSet<String> = existing.iter().map(|s| s.to_lowercase()).collect();
+    let mut out = existing;
+    for s in incoming {
+        if seen.insert(s.to_lowercase()) {
+            out.push(s);
+        }
+    }
+    out.truncate(60);
+    out.into_iter().map(Value::String).collect()
+}
+
+/// POST /api/loras/bind {name, url, apply?, fields?, replace?}：把已有的 LoRA（手動丟進資料夾的也算）綁到站上的模型頁。
+/// 沒帶 apply（或 apply: false）＝只回傳抓到的資訊給網頁預覽，資料庫什麼都不寫。
+/// apply: true 才寫，而且只寫 fields 點名的欄位：
+///   title／tags／triggers／cover（預設全部不寫，由網頁依「本來有沒有」決定勾哪些）。
+/// category、strength、agent（改用途）、note（內建說明）、user_note（我的備註）一律不碰，
+/// 使用者自己改過的東西不會被站上資料蓋掉。
+pub async fn lora_bind(State(app): State<Shared>, Body(body): Body) -> ApiResult {
+    let name = body.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+    lora_file(&app.paths.lora_roots(), &name).map_err(not_found)?;
+    let raw = body.get("url").and_then(Value::as_str).unwrap_or("");
+    let (model, version) = parse_model_url(raw).map_err(bad)?;
+    // 只貼版本頁（/model-versions/789）：那個版本的回應裡有 modelId，回頭查整個模型
+    let (model_id, version_id) = match model {
+        Some(m) => (m, version),
+        None => {
+            let vid = version.ok_or_else(|| bad("這個網址看不出模型編號"))?;
+            let v = app.civitai.version_raw(vid).await.map_err(bad)?;
+            let m = v["modelId"]
+                .as_i64()
+                .ok_or_else(|| bad("Civitai 沒有回這個版本的模型編號"))?;
+            (m, Some(vid))
+        }
+    };
+    let detail = app.civitai.model_detail(model_id, version_id).await.map_err(bad)?;
+    if body.get("apply").and_then(Value::as_bool) != Some(true) {
+        let cur = app.db.lora_meta()?.get(&name).cloned().unwrap_or(Value::Null);
+        return ok(json!({"preview": detail, "current": cur}));
+    }
+    let fields = &body["fields"];
+    let want = |k: &str| fields.get(k).and_then(Value::as_bool).unwrap_or(false);
+    let replace = |k: &str| body["replace"].get(k).and_then(Value::as_bool).unwrap_or(false);
+    let mut warnings: Vec<String> = vec![];
+    // 封面先處理：設定預覽圖的函式會自己重讀、重寫 lora_meta，先做完再套其他欄位才不會被蓋回去
+    if want("cover") {
+        match detail["cover"].as_str() {
+            Some(url) => match app.civitai.fetch_image(url).await {
+                Ok(raw) => {
+                    let nsfw = detail["cover_nsfw"].as_i64().unwrap_or(1) > 1;
+                    if let Err(e) = set_custom_preview(&app, &name, raw, nsfw).await {
+                        warnings.push(format!("封面抓到了，但存成預覽圖失敗：{}", e.1));
+                    }
+                }
+                Err(e) => warnings.push(format!("站上的封面抓不到：{e}")),
+            },
+            None => warnings.push("這個版本沒有可以當封面的圖".to_string()),
+        }
+    }
+    let mut meta = app
+        .db
+        .lora_meta()?
+        .get(&name)
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if want("title") {
+        if let Some(t) = detail["title"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+            meta.insert("title".into(), json!(t));
+        }
+    }
+    for (key, incoming) in [("tags", str_list(&detail["tags"])), ("triggers", str_list(&detail["triggers"]))] {
+        if !want(key) || incoming.is_empty() {
+            continue;
+        }
+        let existing = if replace(key) { vec![] } else { str_list(meta.get(key).unwrap_or(&Value::Null)) };
+        meta.insert(key.into(), Value::Array(merge_list(existing, incoming)));
+    }
+    // 站上的關聯資訊（標題／底模／說明都留在這裡；之後要支援別的站台就多一個 site 值）
+    meta.insert(
+        "source".into(),
+        json!({
+            "site": "civitai",
+            "url": detail["url"],
+            "modelId": detail["modelId"],
+            "versionId": detail["versionId"],
+            "version_name": detail["version_name"],
+            "base_model": detail["base_model"],
+            "creator": detail["creator"],
+            "desc": detail["description"],
+            "t": now(),
+        }),
+    );
+    let meta = Value::Object(meta);
+    app.db.set_lora_meta(&name, &meta)?;
+    ok(json!({"meta": meta, "preview": detail, "warnings": warnings}))
+}
+
+/// POST /api/loras/bind/clear {name}：解除綁定。只拿掉「來源」和站上抓來的預覽圖記號，
+/// 標題、標籤、觸發詞、備註這些已經套用的資料留著（使用者可能已經改過）
+pub async fn lora_bind_clear(State(app): State<Shared>, Body(body): Body) -> ApiResult {
+    let name = body.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+    lora_file(&app.paths.lora_roots(), &name).map_err(not_found)?;
+    let mut meta = app
+        .db
+        .lora_meta()?
+        .get(&name)
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    meta.remove("source");
+    let meta = Value::Object(meta);
+    app.db.set_lora_meta(&name, &meta)?;
     ok(meta)
 }
 
@@ -638,5 +817,40 @@ mod tests {
         assert!(lora_file(&roots, "").is_err());
         assert!(lora_file(&roots, "nope.safetensors").unwrap_err().contains("找不到"));
         let _ = std::fs::remove_dir_all(&t);
+    }
+
+    /// 綁定網址：模型頁、帶 modelVersionId 的版本頁、版本頁、下載網址都要認得；別的站台要說清楚還沒支援
+    #[test]
+    fn parse_model_url_accepts_civitai_forms() {
+        assert_eq!(parse_model_url("https://civitai.com/models/123456").unwrap(), (Some(123456), None));
+        assert_eq!(parse_model_url("  https://civitai.com/models/123456/some-slug  ").unwrap(), (Some(123456), None));
+        assert_eq!(
+            parse_model_url("https://civitai.com/models/123456?modelVersionId=789").unwrap(),
+            (Some(123456), Some(789))
+        );
+        assert_eq!(
+            parse_model_url("https://civitai.com/models/123456/slug?foo=1&modelVersionId=789&bar=2").unwrap(),
+            (Some(123456), Some(789))
+        );
+        assert_eq!(parse_model_url("https://civitai.com/model-versions/789").unwrap(), (None, Some(789)));
+        assert_eq!(parse_model_url("https://civitai.com/api/download/models/789").unwrap(), (None, Some(789)));
+        // 大小寫、www、大寫主機名都算
+        assert_eq!(parse_model_url("HTTPS://WWW.Civitai.com/models/42").unwrap(), (Some(42), None));
+        // 看不懂的、還沒支援的站台、不是網址的：都要有話說，不能靜靜回空
+        assert!(parse_model_url("").unwrap_err().contains("先貼上"));
+        assert!(parse_model_url("civitai.com/models/1").unwrap_err().contains("https://"));
+        assert!(parse_model_url("https://huggingface.co/foo/bar").unwrap_err().contains("只支援 Civitai"));
+        assert!(parse_model_url("https://civitai.com/user/someone").unwrap_err().contains("看不懂"));
+    }
+
+    /// 合併標籤／觸發詞：忽略大小寫去重、原本的順序不動
+    #[test]
+    fn merge_list_keeps_existing_and_dedupes() {
+        let out = merge_list(
+            vec!["Anime".into(), "dark".into()],
+            vec!["anime".into(), "soft".into(), "SOFT".into()],
+        );
+        assert_eq!(out, vec![json!("Anime"), json!("dark"), json!("soft")]);
+        assert!(merge_list(vec![], vec![]).is_empty());
     }
 }

@@ -9,4 +9,6 @@ export const GLYPH_ICON = {
   '▶': 'play', '■': 'stop', '⚡': 'bolt', '🔒': 'lock', '✎': 'pencil',
   '☰': 'list', '▦': 'grid', '⇄': 'swap', '⇆': 'swap', '↔': 'swap',
   '💡': 'tip', '🎲': 'die', '♡': 'heart', '♪': 'note', '👍': 'thumb', '🎬': 'clap', '📁': 'folder',
+  // LoRA 庫卡片的編輯入口（2026-11-30）：資料夾＝分類、井號＝標籤、燈泡＝改用途、鉛筆＝我的備註、鎖鏈＝綁定網址
+  '🗂': 'folder', '🤖': 'chip', '📝': 'pencil', '🔗': 'external',
 };

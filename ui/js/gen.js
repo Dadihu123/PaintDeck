@@ -1217,11 +1217,18 @@ function renderLoras() {
         ? `這個 LoRA 是 ${famShort(loraFam(l))} 用的，工作流「${wfSet()?.name || ""}」是 ${famShort(wfFam())} 的，用不了，生成時會略過。`
         : `這個 LoRA 是 ${famLabel(loraFam(l))} 用的，目前的模型用不了，生成時會略過。`)
       : meta[l.name]?.note || "";
-    // 兩行卡（固定舞台 A 案）：第一行勾選、全名（太長換行，下面一行小字是檔名）、✕；第二行拉桿、數字、⇆
+    // 兩行卡（固定舞台 A 案）：第一行勾選、全名（太長換行，下面一行小字是檔名）、📝（有我的備註時）、✕；第二行拉桿、數字、⇆
     const nm = loras.loraNames(l.title, l.name);
+    // 我的備註：只給自己看（不進提示詞、也不給助手挑），所以放在名字旁邊一顆小按鈕，點開看全文／直接改
+    const unote = meta[l.name]?.user_note || loras.userNoteOf(l.name) || "";
+    const noteBtn = unote
+      ? el("button", { class: "icon lnote", type: "button", title: "我的備註（點開看全文、也可以直接改）", "aria-label": `看「${nm.name}」的我的備註`,
+        onclick: (e) => { e.stopPropagation(); loras.openUserNote(l.name); } }, "📝")
+      : null;
     const row = el("div", { class: "lora-item two" + (l.enabled && !bad ? "" : " off") + (bad ? " mismatch" : "") },
       el("input", { type: "checkbox", checked: l.enabled, title: "暫時停用", onchange: (e) => { l.enabled = e.target.checked; renderLoras(); save(); } }),
-      el("div", { class: "nmw", title: (note ? note + "\n\n" : "") + l.name }, el("b", { class: "nm" }, nm.name), nm.file ? el("small", { class: "fn" }, nm.file) : null),
+      el("div", { class: "nmw", title: (note ? note + "\n\n" : "") + l.name },
+        el("div", { class: "nm-row" }, el("b", { class: "nm" }, nm.name), noteBtn), nm.file ? el("small", { class: "fn" }, nm.file) : null),
       el("button", { class: "icon lx", title: "移除", onclick: () => { S.loras.splice(i, 1); renderLoras(); save(); } }, "✕"),
       el("input", { type: "range", min: l.min ?? -1, max: l.max ?? 2, step: 0.05, value: l.strength, title: "左右拖曳調整強度",
         oninput: (e) => { l.strength = +e.target.value; row.querySelector("input[type=number]").value = l.strength; save(); } }),
