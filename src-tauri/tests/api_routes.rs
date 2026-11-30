@@ -552,6 +552,8 @@ async fn asset_partial_updates_keep_character_identity() {
     }
     // 舊匯入資料沒 cid 時，導演台已經用 lib<id>，第一次更新也不能換號。
     let con = rusqlite::Connection::open(route_root("asset_cid_safe").join("data/anima.db")).unwrap();
+    // 伺服器可能正持有寫鎖：預設 busy_timeout=0 會立刻回 database is locked（CI 上很常見）
+    con.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
     con.execute("UPDATE prompt_lib SET data='{}' WHERE id=?", [id]).unwrap();
     let (_, row) = post(&base, "/api/lib", json!({"id":id,"fav":true})).await;
     assert_eq!(row["data"]["cid"], format!("lib{id}"));
@@ -564,6 +566,7 @@ async fn asset_thumbnail_db_failure_rolls_back_data_and_copy() {
     image::RgbImage::new(4, 3).save(root.join("comfy/input/a.png")).unwrap();
     let id = new_asset(&base, "prop", "db failure").await;
     let con = rusqlite::Connection::open(root.join("data/anima.db")).unwrap();
+    con.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
     con.execute_batch("CREATE TRIGGER fail_thumb BEFORE UPDATE OF thumb ON prompt_lib BEGIN SELECT RAISE(ABORT, 'test thumbnail failure'); END;").unwrap();
     let (code, _) = post(&base, &format!("/api/assets/{id}/file"), json!({"input":"a.png","role":"src"})).await;
     assert_eq!(code, 500);
@@ -598,6 +601,7 @@ async fn asset_trash_and_db_failures_preserve_original_files() {
     }
     std::fs::rename(root.join("待刪除"), root.join("trash.blocker")).unwrap();
     let con = rusqlite::Connection::open(root.join("data/anima.db")).unwrap();
+    con.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
     con.execute_batch("CREATE TRIGGER fail_data BEFORE UPDATE OF data ON prompt_lib BEGIN SELECT RAISE(ABORT, 'test data failure'); END;").unwrap();
     let (code, _) = post(&base, &format!("/api/assets/{id}/file/remove"), json!({"file":file})).await;
     assert_eq!(code, 500);
