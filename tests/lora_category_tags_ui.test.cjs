@@ -38,7 +38,7 @@ function harness(seed = {}) {
   const context = vm.createContext({
     $: (id) => controls.get(id), el, app, document, store, setTimeout: () => 0, clearTimeout() {}, confirm: () => true,
     api: async () => ({}), toast() {}, openModal() {}, closeModal() {}, debounce: (f) => f, makeDrop() {}, pickFile: async () => null,
-    tipFor: (n) => n, peekFor: (n) => n, console,
+    setIc: (n) => n, tipFor: (n) => n, peekFor: (n) => n, console,
   });
   vm.runInContext(source + '\nglobalThis.subject = { onState, normalizeCategory, categoryOf, cleanTags, fillFilters };', context, { filename: 'loras.js' });
   return { ...context.subject, app, get: (id) => controls.get('#' + id) };

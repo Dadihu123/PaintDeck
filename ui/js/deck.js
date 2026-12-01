@@ -77,6 +77,8 @@ export const ICONS = {
   note: '<path d="M9 17V6L20 3V15M9 9L20 6"/><circle class="f" cx="6.5" cy="17.5" r="2.5"/><circle class="f" cx="17.5" cy="15.5" r="2.5"/>',
   thumb: '<rect x="3" y="10" width="4" height="10" rx="1"/><path d="M7 11L11 8L13 3Q16 3 15 8L14 10H20Q22 10 21 13L19 19Q19 21 16 21H11L7 19"/>',
   folder: '<path d="M3 7V4H10L13 7H21V20H3Z"/><path d="M3 10H21"/>',
+  // 便條紙：折角＋兩行字（用在「我的備註」，取代原本的 emoji）
+  memo: '<path d="M4 3H15L21 9V21H4Z"/><path d="M15 3V9H21"/><line x1="8" y1="13" x2="17" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/>',
 };
 export const ic = (n) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ""}</svg>`;
 export function setIc(el, n) {

@@ -2482,7 +2482,7 @@ html.solo .side-nav { display: none; }
    LoRA 卡片上多出來的編輯入口（2026-11-30：分類／標籤彈窗、我的備註、綁定網址、大圖查看）
    ===================================================================================== */
 .lora-user-note { font-size: 11px; line-height: 1.45; color: var(--ok); }
-.lora-user-note::before { content: "📝 "; }
+.lora-user-note .ic { width: 12px; height: 12px; margin-right: 3px; vertical-align: -2px; }
 .card .t .clamp-title, .card.lrow .t.clamp-title { min-width: 0; }
 .lora-src { display: inline-flex; align-items: center; gap: 3px; }
 

@@ -37,7 +37,7 @@ function harness() {
   const context = vm.createContext({ $, el, app, document, store, setTimeout: (f) => timers.push(f), confirm: () => true,
     api: async (url, opts) => { calls.push([url, opts]); return reply; }, toast() {}, openModal() {}, closeModal() {}, debounce: f => f, makeDrop() {}, pickFile: async () => null,
     // 浮層提示／大圖快看要真的 DOM 才有意義：測試裡直接回傳節點、不做任何事
-    tipFor: (n) => n, peekFor: (n) => n });
+    setIc: (n) => n, tipFor: (n) => n, peekFor: (n) => n });
   function $(id) { return controls.get(id); }
   vm.runInContext(source + '\nglobalThis.subject = { onState, renderPage, categoryOf, previewUrl, onCover, view, applyMeta, previewFromImage };', context, { filename: 'loras.js' });
   return { ...context.subject, app, calls, timers, saved, reply: (r) => { reply = r; }, get: id => controls.get('#' + id) };

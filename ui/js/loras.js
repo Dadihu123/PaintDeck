@@ -1,6 +1,7 @@
 // LoRA：已安裝清單頁、挑選視窗（加到生成）、觸發詞與預設強度編輯、移到待刪除
 import { $, el, api, toast, openModal, closeModal, debounce, store, pickFile, makeDrop, tipFor, peekFor } from "./util.js";
 import { app } from "./state.js";
+import { setIc } from "./deck.js";
 
 let list = [], pickCb = null, pickFam = null, pickAll = false, shown = 0, pickShown = 0, pickOpts = {};
 const pickSel = new Set();   // 多選時勾了哪些（l.name）
@@ -264,25 +265,29 @@ function row(l) {
       t,
       tipLine(el("div", { class: "st" }, l.name), l.name),
       l.triggers?.length ? tipLine(el("div", { class: "trig" }, "觸發詞：" + l.triggers.join(", ")), l.triggers.join(", ")) : null,
-      l.user_note ? tipLine(el("div", { class: "lora-user-note" }, l.user_note), l.user_note) : null),
+      l.user_note ? noteLine(l.user_note) : null),
     el("div", { class: "ft" },
       el("span", { class: "sub" }, "強度"),
       el("input", { type: "number", step: 0.05, min: -2, max: 3, value: l.strength ?? 0.8, style: "width:62px", "aria-label": "預設強度", onchange: (e) => setMeta(l, { strength: +e.target.value }) }),
       el("button", { class: "btn sm primary", onclick: add }, "加到生成"),
       el("button", { class: "btn sm", onclick: () => openPreview(l) }, "換預覽圖"),
       el("button", { class: "btn sm", onclick: () => editTriggers(l) }, "改觸發詞"),
-      iconBtn("🗂", `分類：${categoryLabel(categoryOf(l))}`, "換分類或新增分類", () => editCategory(l)),
-      iconBtn("#", "編輯標籤", "標籤", () => editTags(l)),
-      iconBtn("🤖", "改用途（助手挑 LoRA 看的一句話）", "改用途", () => editAgentDesc(l)),
-      iconBtn("📝", l.user_note ? "看／改我的備註" : "加我的備註（只給自己看）", "我的備註", () => editUserNote(l)),
-      iconBtn("🔗", u ? `已綁定：${u}` : "綁定站上網址（Civitai）", u ? "已綁定站上網址" : "綁定站上網址", () => openBind(l)),
+      iconBtn("folder", `分類：${categoryLabel(categoryOf(l))}`, "換分類或新增分類", () => editCategory(l)),
+      iconBtn("tags", "編輯標籤", "標籤", () => editTags(l)),
+      iconBtn("tip", "改用途（助手挑 LoRA 看的一句話）", "改用途", () => editAgentDesc(l)),
+      iconBtn("memo", l.user_note ? "看／改我的備註" : "加我的備註（只給自己看）", "我的備註", () => editUserNote(l)),
+      iconBtn("external", u ? `已綁定：${u}` : "綁定站上網址（Civitai）", u ? "已綁定站上網址" : "綁定站上網址", () => openBind(l)),
       el("button", { class: "icon", title: "收藏", "aria-label": "收藏", onclick: () => setMeta(l, { fav: !l.fav }, true) }, l.fav ? "★" : "☆"),
       u ? el("a", { class: "icon", href: u, target: "_blank", rel: "noopener", title: `在 ${srcName(l)} 開啟`, "aria-label": `在 ${srcName(l)} 開啟` }, "↗") : null));
 }
 
-/** 小圖示按鈕（列表模式空間有限）：title＋aria-label 都有，鍵盤也按得到 */
-const iconBtn = (glyph, label, title, onclick) =>
-  el("button", { class: "icon", type: "button", "aria-label": label, title, onclick }, glyph);
+/** 小圖示按鈕（列表模式空間有限）：title＋aria-label 都有，鍵盤也按得到。
+ *  圖示用 ICONS 裡的線條圖（setIc），不用 emoji —— emoji 在按鈕裡大小、基線都不一致。 */
+const iconBtn = (icon, label, title, onclick) => {
+  const b = el("button", { class: "icon", type: "button", "aria-label": label, title, onclick });
+  setIc(b, icon);
+  return b;
+};
 
 /** 卡片上方的圖：滑過看大圖、點一下開大圖查看器（拖一張圖上去換預覽圖照舊） */
 function cardPh(l, opts = {}) {
@@ -294,6 +299,13 @@ function cardPh(l, opts = {}) {
   box.addEventListener("click", () => openImgView(l));
   if (opts.peek !== false) peekFor(box, () => previewUrl(l), { blur: () => blurOf(l) });
   return box;
+}
+
+/** 我的備註那一行：前面放「便條」線條圖示（跟生成頁的備註按鈕同一個圖） */
+function noteLine(text, cls = "lora-user-note") {
+  const node = tipLine(el("div", { class: cls }, String(text)), String(text));
+  setIc(node, "memo");
+  return node;
 }
 
 function card(l) {
@@ -312,7 +324,7 @@ function card(l) {
         ...tagsOf(l).slice(0, 8).map((tag) => el("button", { class: "chip", type: "button", title: `只看標籤：${tag}`, onclick: () => { const box = $("#loraTag"); if (![...box.options].some((o) => o.value === tag)) box.append(el("option", { value: tag }, tag)); box.value = tag; renderPage(true); } }, tag))),
       l.triggers?.length ? clampLine("觸發詞：" + l.triggers.join(", "), "trig clamp-desc pre") : el("div", { class: "st" }, "沒有觸發詞"),
       desc ? clampLine(desc, "st clamp-desc pre") : null,
-      l.user_note ? tipLine(el("div", { class: "lora-user-note clamp-desc pre" }, l.user_note), l.user_note) : null,
+      l.user_note ? noteLine(l.user_note, "lora-user-note clamp-desc pre") : null,
       agentDesc(l),
       el("div", { class: "ft" },
         el("span", { class: "sub" }, "預設強度"),
@@ -625,7 +637,7 @@ function openImgView(l) {
   openModal("#loraView");
   setTimeout(() => $("#loraView .minikey")?.focus(), 30);
 }
-// 生成頁的 LoRA 卡匣：名稱旁的 📝 打開我的備註（唯讀也能直接改成想要的內容）
+// 生成頁的 LoRA 卡匣：名稱旁的便條圖示打開我的備註（唯讀也能直接改成想要的內容）
 export function openUserNote(name) {
   const l = list.find((x) => x.name === name) || app.state?.models?.loras?.find((x) => x.name === name);
   if (!l) return false;
@@ -633,7 +645,7 @@ export function openUserNote(name) {
   editUserNote(l);
   return true;
 }
-/** 有沒有我的備註（生成頁決定要不要顯示 📝） */
+/** 有沒有我的備註（生成頁決定要不要顯示便條圖示） */
 export function userNoteOf(name) {
   const l = list.find((x) => x.name === name) || app.state?.models?.loras?.find((x) => x.name === name);
   return l?.user_note || "";

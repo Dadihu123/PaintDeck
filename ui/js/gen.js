@@ -2,6 +2,7 @@
 import { $, $$, el, api, toast, debounce, store, uploadFile, pickFile, makeDrop, openModal, closeModal, modeName, isVideo, IMAGE_ONLY_ACTS, VIDEO_ONLY_ACTS, fmtSecs } from "./util.js";
 import { mediaSlotsControl } from "./video-slots.js";
 import { app } from "./state.js";
+import { setIc } from "./deck.js";
 import { attachAutocomplete, punctFixOn } from "./autocomplete.js";
 import * as mask from "./mask.js";
 import * as loras from "./loras.js";
@@ -1217,14 +1218,15 @@ function renderLoras() {
         ? `這個 LoRA 是 ${famShort(loraFam(l))} 用的，工作流「${wfSet()?.name || ""}」是 ${famShort(wfFam())} 的，用不了，生成時會略過。`
         : `這個 LoRA 是 ${famLabel(loraFam(l))} 用的，目前的模型用不了，生成時會略過。`)
       : meta[l.name]?.note || "";
-    // 兩行卡（固定舞台 A 案）：第一行勾選、全名（太長換行，下面一行小字是檔名）、📝（有我的備註時）、✕；第二行拉桿、數字、⇆
+    // 兩行卡（固定舞台 A 案）：第一行勾選、全名（太長換行，下面一行小字是檔名）、便條圖示（有我的備註時）、✕；第二行拉桿、數字、⇆
     const nm = loras.loraNames(l.title, l.name);
     // 我的備註：只給自己看（不進提示詞、也不給助手挑），所以放在名字旁邊一顆小按鈕，點開看全文／直接改
     const unote = meta[l.name]?.user_note || loras.userNoteOf(l.name) || "";
     const noteBtn = unote
       ? el("button", { class: "icon lnote", type: "button", title: "我的備註（點開看全文、也可以直接改）", "aria-label": `看「${nm.name}」的我的備註`,
-        onclick: (e) => { e.stopPropagation(); loras.openUserNote(l.name); } }, "📝")
+        onclick: (e) => { e.stopPropagation(); loras.openUserNote(l.name); } })
       : null;
+    if (noteBtn) setIc(noteBtn, "memo");   // 便條圖示（線條圖，跟其他按鈕一致；不用 emoji）
     const row = el("div", { class: "lora-item two" + (l.enabled && !bad ? "" : " off") + (bad ? " mismatch" : "") },
       el("input", { type: "checkbox", checked: l.enabled, title: "暫時停用", onchange: (e) => { l.enabled = e.target.checked; renderLoras(); save(); } }),
       el("div", { class: "nmw", title: (note ? note + "\n\n" : "") + l.name },
