@@ -1,0 +1,120 @@
+# 手動打 Windows 版：Actions → 「Windows package」→ Run workflow（要不要一起打 NSIS 安裝檔用勾的）。
+# 產出兩個 zip（都放在同一個 artifact 裡）：
+#   paintdeck-windows-exe-<版號>.zip  兩個 exe ＋ onnxruntime.dll ＋ 7zr.exe ＋ 授權檔（只換程式用）
+#   paintdeck-windows-<版號>.zip      完整可攜目錄（再加上 ui\、resources\，解開就能跑）
+# 只負責打包：測試、clippy、前端語法檢查在 CI 那支（ci.yml）。
+# 想改成打 tag 就自動打包，把下面 push/tags 那段取消註解即可。
+name: Windows package
+
+on:
+  workflow_dispatch:
+    inputs:
+      nsis:
+        description: 連 NSIS 安裝檔一起打（會先裝 tauri-cli，多花幾分鐘）
+        type: boolean
+        default: false
+#  push:
+#    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          # 失敗也留快取：改到一半重跑不用從頭編全部套件
+          cache-on-failure: true
+
+      # tauri.conf.json 的 bundle.resources 指到 vendor\ 的兩個執行檔，編譯／打包時都要在
+      - name: Fetch vendor binaries
+        shell: pwsh
+        run: ./tools/fetch_vendor.ps1
+
+      - name: Build release (anima-app + anima-server)
+        working-directory: src-tauri
+        run: cargo build --release --locked
+
+      - name: Stage portable layout + zips
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = (Get-Content src-tauri\tauri.conf.json -Raw | ConvertFrom-Json).version
+          "VER=$ver" >> $env:GITHUB_ENV
+
+          # 版號只放在 zip 檔名，資料夾名用 ASCII，避免解壓工具把中文檔名弄壞
+          $stage = "dist\paintdeck-$ver"
+          $tree = Join-Path $stage "PaintDeck"
+          New-Item -ItemType Directory -Force -Path $tree | Out-Null
+
+          Copy-Item src-tauri\target\release\anima-app.exe    $tree
+          Copy-Item src-tauri\target\release\anima-server.exe $tree
+          Copy-Item vendor\onnxruntime\onnxruntime.dll        $tree
+          Copy-Item vendor\7zip\7zr.exe                       $tree
+          Copy-Item LICENSE, THIRD_PARTY_NOTICES.md           $tree
+          # 網頁與 resources 跟安裝目錄一樣放在 exe 旁邊（tauri.conf.json 的 bundle.resources）
+          Copy-Item -Recurse ui        (Join-Path $tree "ui")
+          Copy-Item -Recurse resources (Join-Path $tree "resources")
+
+          # 只換程式的小包：解到安裝目錄就完成更新，不用碰 ui／resources
+          Compress-Archive -Force -DestinationPath "dist\paintdeck-windows-exe-$ver.zip" -Path @(
+            (Join-Path $tree "anima-app.exe"),
+            (Join-Path $tree "anima-server.exe"),
+            (Join-Path $tree "onnxruntime.dll"),
+            (Join-Path $tree "7zr.exe"),
+            (Join-Path $tree "LICENSE"),
+            (Join-Path $tree "THIRD_PARTY_NOTICES.md")
+          )
+
+          # 完整可攜版：解開就能跑（第一次用、或換機器時用這個）
+          Compress-Archive -Force -DestinationPath "dist\paintdeck-windows-$ver.zip" -Path $tree
+
+          Get-ChildItem dist\*.zip | ForEach-Object { "產出：{0}  {1:N1} MB" -f $_.Name, ($_.Length / 1MB) }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paintdeck-windows-${{ env.VER }}
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      # 可選：NSIS 安裝檔。fork 沒有上游簽更新檔的私鑰，這裡把 createUpdaterArtifacts 關掉，
+      # 只打安裝檔（要簽名的更新包請走你原本的發版流程）。
+      - name: Install tauri-cli
+        if: ${{ inputs.nsis }}
+        run: cargo install tauri-cli --version 2.12.1 --locked
+
+      - name: NSIS installer (optional)
+        if: ${{ inputs.nsis }}
+        working-directory: src-tauri
+        run: cargo tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.nsis }}
+        with:
+          name: paintdeck-windows-installer-${{ env.VER }}
+          path: src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Summary
+        if: always()
+        shell: pwsh
+        run: |
+          "### Windows 打包結果" >> $env:GITHUB_STEP_SUMMARY
+          if (Test-Path dist) {
+            # PowerShell 的反引號是轉義字元，Markdown 的反引號不能用，這裡用純文字列
+            Get-ChildItem dist -File | ForEach-Object {
+              "- " + $_.Name + "  " + [math]::Round($_.Length / 1MB, 1) + " MB" >> $env:GITHUB_STEP_SUMMARY
+            }
+          } else {
+            "- 沒有產出（前面的步驟失敗了，看上面的日誌）" >> $env:GITHUB_STEP_SUMMARY
+          }
