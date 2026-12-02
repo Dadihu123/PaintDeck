@@ -7,6 +7,7 @@ import { pickFromGallery, openLightboxRecord } from "./gallery.js";
 import { app } from "./state.js";
 import * as agent from "./agent.js";
 import * as drawer from "./assetdrawer.js";
+import * as tela from "./tela.js";
 
 const F = (id) => document.getElementById(id);
 /** 工作列表用的名字（websocket 先到時還不知道起手式名） */
@@ -1474,6 +1475,11 @@ export function init() {
   F("h3LoraAdd").onclick = () => { loras.push({ name: "", strength: 1 }); paintLoras(); };
   F("h3Write").onclick = write;
   F("h3Go").onclick = go;
+  // Tela 快車道（原生 MiniMax-H3 引擎；見 js/tela.js）：沿用這一頁的提示詞與素材板
+  tela.init(() => {
+    const p = params();
+    return { prompt: p.prompt, seconds: p.seconds, aspect: p.aspect, quality: p.quality, items: p.items, seed: p.seed };
+  });
   // 雲端開著時每 30 秒更新一次（已開幾分鐘、花了多少）
   setInterval(() => { if (app.page === "director" && !F("h3Work").closest("section").hidden && !document.hidden && cloud?.pod) refreshCloud(); }, 30000);
 }
