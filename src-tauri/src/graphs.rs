@@ -1009,7 +1009,6 @@ fn control_list(g: &mut Graph, p: &Value, w: i64, h: i64) -> Vec<Lllite> {
     out
 }
 
-#[allow(clippy::too_many_arguments)]
 /// 逐臉細化（Impact Pack）：偵測臉 → 只取最大的 N 張 → 每張裁出來放大重畫再貼回。
 ///
 /// 為什麼要這一步：整張 1024 的圖裡，遠景臉只有幾十像素，直接生一定糊；Impact 的做法是
@@ -1074,6 +1073,7 @@ fn face_detail(g: &mut Graph, p: &Value, image: Ref, model: &Ref, pos: &Ref, neg
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn hires(
     g: &mut Graph,
     mut image: Ref,
