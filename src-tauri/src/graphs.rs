@@ -1567,7 +1567,9 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
             let model = model_chain(&mut g, p, lll);
             // 軟邊重繪（DifferentialDiffusion，ComfyUI 內建）：遮罩的灰階直接當「重繪強度」，
             // 邊緣不會出現一刀切的硬接縫（C 站 MOSS inpaint 工作流 3010615 的關鍵節點）。
-            let soft = ip.get("soft").map(|v| truthy(Some(v))).unwrap_or(true);
+            // 預設關：golden_graphs（跟舊版 Python 逐節點比對的基準）要求沒帶這個參數時圖完全一樣；
+            // 生成頁的「軟邊重繪」滑桿預設 100，會明確送 soft=true，所以使用者實際是開著的。
+            let soft = ip.get("soft").map(|v| truthy(Some(v))).unwrap_or(false);
             let model = if soft {
                 g.add("DifferentialDiffusion", json!({"model": model, "strength": f(ip.get("soft_strength"), 1.0)}))
             } else {
@@ -2682,7 +2684,11 @@ mod tests {
                            "seed": 1, "width": 512, "height": 512, "steps": 20, "cfg": 4, "sampler": "euler", "scheduler": "simple",
                            "init_image": "in.png", "mask": "m0.png"});
         let (n, _) = build(&p, &dir, 0).unwrap();
-        assert_eq!(by_class(&n, "DifferentialDiffusion").len(), 1, "預設要開軟邊");
+        // 沒帶參數＝跟舊版 Python 的圖完全一樣（golden_graphs 靠這個）
+        assert!(by_class(&n, "DifferentialDiffusion").is_empty(), "沒指定就不該多節點");
+        p["inpaint"] = json!({"soft": true});
+        let (n, _) = build(&p, &dir, 0).unwrap();
+        assert_eq!(by_class(&n, "DifferentialDiffusion").len(), 1);
         assert_eq!(by_class(&n, "DifferentialDiffusion")[0]["inputs"]["strength"], json!(1.0));
         p["inpaint"] = json!({"soft": false});
         let (n, _) = build(&p, &dir, 0).unwrap();
