@@ -24,6 +24,10 @@ pub const QWEN21_TE: &str = "qwen3vl_8b_w4a8.safetensors";
 pub const QWEN21_VAE: &str = "qwen_image_2.1_vae_bf16.safetensors";
 pub const QWEN21_PIXELS: f64 = 1024.0 * 1024.0;
 pub const DEPTH_MODEL: &str = "depth_anything_3_mono_large.safetensors";
+
+/// 逐臉細化用的偵測模型（Impact Pack 的 UltralyticsDetectorProvider；檔案在 models\ultralytics\bbox\
+/// 節點要的是「bbox/檔名」這種寫法）
+pub const FACE_DET: &str = "bbox/face_yolov8m.pt";
 /// 抽骨架（OpenPose／DWPose 格式，ComfyUI 原生 SDPose；Comfy-Org/SDPose，放 models\checkpoints）
 pub const SDPOSE_CKPT: &str = "sdpose_wholebody_fp16.safetensors";
 /// MOSS-Image（Comfy-Org/MOSS-Image 的 ComfyUI 版檔案）：Qwen3.5-9B 文字編碼器（w4a8）＋FLUX.2 VAE。
@@ -1006,9 +1010,73 @@ fn control_list(g: &mut Graph, p: &Value, w: i64, h: i64) -> Vec<Lllite> {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// 逐臉細化（Impact Pack）：偵測臉 → 只取最大的 N 張 → 每張裁出來放大重畫再貼回。
+///
+/// 為什麼要這一步：整張 1024 的圖裡，遠景臉只有幾十像素，直接生一定糊；Impact 的做法是
+/// 把每張臉的框裁出來、放大到 guide_size 重畫，再羽化貼回原圖，其他區域完全不動。
+/// 節點：UltralyticsDetectorProvider（bbox/face_yolov8m.pt）→ SEGSOrderedFilterDetailerHookProvider
+/// （按面積取前 N 張）→ BboxDetectorSEGS → DetailerForEach。
+/// 只在有 CLIP 文字編碼的家族（Anima／Qwen 2.1／MOSS／Krea 2）接；MiniMax H3 Image 的條件走
+/// MiniMaxH3ImageConditioning，這裡不接（避免用錯條件）。
+fn face_detail(g: &mut Graph, p: &Value, image: Ref, model: &Ref, pos: &Ref, neg: &Ref, seed: i64) -> Ref {
+    let df = match p.get("detail_face").filter(|v| truthy(Some(v))) {
+        Some(v) if truthy(v.get("enabled")) => v,
+        _ => return image,
+    };
+    if g.mmimage() {
+        return image;
+    }
+    let n = i(df.get("max_faces"), 2).clamp(1, 4);
+    let det = g.add("UltralyticsDetectorProvider", json!({"model_name": FACE_DET}));
+    let hook = g.add(
+        "SEGSOrderedFilterDetailerHookProvider",
+        json!({"target": "area(=w*h)", "order": true, "take_start": 0, "take_count": n}),
+    );
+    let segs = g.add(
+        "BboxDetectorSEGS",
+        json!({
+            "bbox_detector": Graph::slot(&det, 0),
+            "image": image,
+            "threshold": f(df.get("threshold"), 0.5),
+            "dilation": 10,
+            "crop_factor": 3.0,
+            "drop_size": i(df.get("min_size"), 24),
+            "labels": "all",
+            "detailer_hook": Graph::slot(&hook, 0),
+        }),
+    );
+    let (clip, vae) = (g.clip(), g.vae());
+    g.add(
+        "DetailerForEach",
+        json!({
+            "image": image,
+            "segs": Graph::slot(&segs, 0),
+            "model": model,
+            "clip": clip,
+            "vae": vae,
+            "guide_size": i(df.get("guide"), 512),
+            "guide_size_for": true,
+            "max_size": 1024,
+            "seed": seed,
+            "steps": i(df.get("steps"), i(p.get("steps"), 20)),
+            "cfg": f(df.get("cfg"), f(p.get("cfg"), 4.0)),
+            "sampler_name": s(p.get("sampler"), "euler"),
+            "scheduler": s(p.get("scheduler"), "simple"),
+            "positive": pos,
+            "negative": neg,
+            "denoise": f(df.get("denoise"), 0.45),
+            "feather": i(df.get("feather"), 5),
+            "noise_mask": true,
+            "force_inpaint": true,
+            "wildcard": "",
+            "cycle": 1,
+        }),
+    )
+}
+
 fn hires(
     g: &mut Graph,
-    image: Ref,
+    mut image: Ref,
     p: &Value,
     model: &Ref,
     pos: &Ref,
@@ -1019,6 +1087,8 @@ fn hires(
     lay: Option<&Layout>,
     negative: &str,
 ) -> (Ref, i64, i64) {
+    // 先把臉修好再放大：放大會把糊掉的臉一起放大（C 站 MOSS／Krea2 的 detailer 工作流也是這個順序）
+    image = face_detail(g, p, image, model, pos, neg, seed);
     let empty = json!({});
     let hf = p.get("hires").filter(|v| truthy(Some(v))).unwrap_or(&empty);
     if !truthy(hf.get("enabled")) {
@@ -1495,6 +1565,14 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
                 ));
             }
             let model = model_chain(&mut g, p, lll);
+            // 軟邊重繪（DifferentialDiffusion，ComfyUI 內建）：遮罩的灰階直接當「重繪強度」，
+            // 邊緣不會出現一刀切的硬接縫（C 站 MOSS inpaint 工作流 3010615 的關鍵節點）。
+            let soft = ip.get("soft").map(|v| truthy(Some(v))).unwrap_or(true);
+            let model = if soft {
+                g.add("DifferentialDiffusion", json!({"model": model, "strength": f(ip.get("soft_strength"), 1.0)}))
+            } else {
+                model
+            };
             let out = if g.mmimage() {
                 // MiniMax H3 Image：擴圖餵未補灰邊的原圖當 <Picture 1>（探針 p2a 實測接縫最自然），重繪則餵裁切區 work
                 let ref_img = if outpaint { orig_unpadded.unwrap_or_else(|| work.clone()) } else { work.clone() };
@@ -2566,6 +2644,52 @@ mod tests {
             m.save(dir.join(format!("m{k}.png"))).unwrap();
         }
         dir
+    }
+
+    /// 逐臉細化：沒開就沒有節點；開了會接在放大之前，而且「最多幾張」＝按面積取前 N
+    #[test]
+    fn face_detail_stage() {
+        let dir = play_dir("face_stage", 512, 768, &[]);
+        let base = json!({"mode": "txt2img", "family": "anima", "model": "a.safetensors", "prompt": "x", "negative": "",
+                          "seed": 1, "width": 512, "height": 768, "steps": 20, "cfg": 4, "sampler": "euler", "scheduler": "simple"});
+        let (n, _) = build(&base, &dir, 0).unwrap();
+        assert!(by_class(&n, "DetailerForEach").is_empty(), "沒開就不該有修臉節點");
+        assert!(by_class(&n, "UltralyticsDetectorProvider").is_empty());
+
+        let mut p = base.clone();
+        p["detail_face"] = json!({"enabled": true, "max_faces": 3});
+        let (n, _) = build(&p, &dir, 0).unwrap();
+        assert_eq!(by_class(&n, "UltralyticsDetectorProvider")[0]["inputs"]["model_name"], FACE_DET);
+        assert_eq!(by_class(&n, "SEGSOrderedFilterDetailerHookProvider")[0]["inputs"]["take_count"], 3);
+        let d = by_class(&n, "DetailerForEach");
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0]["inputs"]["denoise"], json!(0.45));
+        // 修臉要接在放大之前：最後存檔拿的是 DetailerForEach 的輸出
+        let save = &by_class(&n, "SaveImage")[0]["inputs"]["images"];
+        assert_eq!(n[save[0].as_str().unwrap()]["class_type"], "DetailerForEach");
+        // 上限 1–4：亂填會被夾住
+        let mut q = base.clone();
+        q["detail_face"] = json!({"enabled": true, "max_faces": 99});
+        let (n, _) = build(&q, &dir, 0).unwrap();
+        assert_eq!(by_class(&n, "SEGSOrderedFilterDetailerHookProvider")[0]["inputs"]["take_count"], 4);
+    }
+
+    /// 局部重繪：預設開軟邊（DifferentialDiffusion），可以關掉或調強度
+    #[test]
+    fn inpaint_soft_edges() {
+        let dir = play_dir("inp_soft", 512, 512, &[(100, 100, 200, 200)]);
+        let mut p = json!({"mode": "inpaint", "family": "anima", "model": "a.safetensors", "prompt": "x", "negative": "",
+                           "seed": 1, "width": 512, "height": 512, "steps": 20, "cfg": 4, "sampler": "euler", "scheduler": "simple",
+                           "init_image": "in.png", "mask": "m0.png"});
+        let (n, _) = build(&p, &dir, 0).unwrap();
+        assert_eq!(by_class(&n, "DifferentialDiffusion").len(), 1, "預設要開軟邊");
+        assert_eq!(by_class(&n, "DifferentialDiffusion")[0]["inputs"]["strength"], json!(1.0));
+        p["inpaint"] = json!({"soft": false});
+        let (n, _) = build(&p, &dir, 0).unwrap();
+        assert!(by_class(&n, "DifferentialDiffusion").is_empty(), "關掉就不該有");
+        p["inpaint"] = json!({"soft": true, "soft_strength": 0.6});
+        let (n, _) = build(&p, &dir, 0).unwrap();
+        assert_eq!(by_class(&n, "DifferentialDiffusion")[0]["inputs"]["strength"], json!(0.6));
     }
 
     fn by_class(n: &Map<String, Value>, c: &str) -> Vec<Value> {

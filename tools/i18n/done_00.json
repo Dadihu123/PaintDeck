@@ -101,5 +101,15 @@
  "點標籤上的 × 移除；下面的標籤池照使用次數排，點一下就能加回這個 LoRA。輸入框可以一次貼好幾個（逗號分隔）。": "Click × on a tag to remove it. The pool below is sorted by use count; click one to add it back. The input box takes several at once, separated by commas.",
  "「綁定站上網址」要新的 anima-server.exe（新路由 /api/loras/bind）": "Linking a model page needs the newer anima-server.exe (the new /api/loras/bind route)",
  "「我的備註」要重新打包的主程式（lora_meta 才會存 user_note）": "My notes needs a rebuilt host app (only then does lora_meta store user_note)",
- "這台的主程式還是舊版：{0}。現在只更新了網頁，重新打包後才會生效。": "This install still runs the older host app: {0}. Only the web files were updated, so it will work after a rebuild."
+ "這台的主程式還是舊版：{0}。現在只更新了網頁，重新打包後才會生效。": "This install still runs the older host app: {0}. Only the web files were updated, so it will work after a rebuild.",
+ "軟邊重繪": "Soft edges",
+ "長邊": "Long edge",
+ "依比例套用": "Apply with current ratio",
+ "照目前寬高的比例，把長邊改成這個像素": "Set the long edge to this many pixels, keeping the current ratio",
+ "適合「我要長邊 1920」這種需求": "For “I want a 1920 long edge” cases",
+ "長邊至少 256": "Long edge must be at least 256",
+ "生成後自動修臉": "Auto face fix after generation",
+ "生成後自動偵測臉，把最大的幾張裁出來放大重畫再貼回；只影響臉，其他區域不動（MiniMax H3 Image 不支援）": "Detects faces after generation, crops the largest ones, redraws them enlarged and pastes them back. Only the faces change. Not supported on MiniMax H3 Image.",
+ "只修畫面裡最大的那幾張": "Only the largest faces in the frame",
+ "重畫幅度": "Redraw strength"
 }

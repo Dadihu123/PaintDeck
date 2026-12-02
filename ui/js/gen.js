@@ -150,6 +150,9 @@ export function init() {
   F("swapWH").onclick = () => { [F("width").value, F("height").value] = [F("height").value, F("width").value]; syncSize(); save(); };
   ["width", "height"].forEach((id) => F(id).addEventListener("input", syncSize));
   F("autoSize").onchange = () => { syncSize(); save(); };
+  F("fdOn").onchange = () => { F("fdRow").hidden = !F("fdOn").checked; save(); };
+  F("longEdgeGo").onclick = longEdgeApply;
+  F("longEdge").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); longEdgeApply(); } };
 
   // 片段（內建＋我的片段）
   const sel = F("snippetSel");
@@ -207,8 +210,10 @@ export function init() {
   // 滑桿數值顯示
   const outs = [["denoise", "denoiseOut"], ["ipGrow", "ipGrowOut"], ["ipBlur", "ipBlurOut"], ["ipPad", "ipPadOut"], ["upDenoise", "upDenoiseOut"],
     ["hiresScale", "hiresScaleOut"], ["hiresDenoise", "hiresDenoiseOut"], ["ctrlStr", "ctrlStrOut"], ["ctrlEnd", "ctrlEndOut"], ["stripDenoise", "stripDenoiseOut"],
-    ["opFeather", "opFeatherOut"], ["detailDenoise", "detailDenoiseOut"]];
+    ["opFeather", "opFeatherOut"], ["detailDenoise", "detailDenoiseOut"], ["ipSoft", "ipSoftOut"], ["fdDenoise", "fdDenoiseOut"]];
   for (const [i, o] of outs) F(i).addEventListener("input", () => (F(o).textContent = F(i).value));
+  // 一開始就把數值顯示出來（以前要拖過才會出現）
+  for (const [i, o] of outs) F(o).textContent = F(i).value;
 
   // 擴圖：四邊像素、快捷比例、示意圖；生圖玩法的按鈕（play.js）
   for (const id of OP_SIDES) F(id).addEventListener("input", opPreview);
@@ -674,6 +679,20 @@ function setMossFast(on) {
 }
 
 // 換模型：負面詞若還是某個模型的預設值，就換成新模型的預設（自己改過的不動）；換家族時圖生圖重繪幅度也換成建議值
+/** 照目前寬高的比例，把長邊改成指定像素（對齊到家族的倍數，H3／Qwen 是 32，其他 16） */
+function longEdgeApply() {
+  const le = +F("longEdge").value;
+  if (!(le >= 256)) return toast("長邊至少 256", "err");
+  const w0 = +F("width").value || 1024, h0 = +F("height").value || 1024;
+  const st = fam() === "qwen21" || fam() === "mmimage" ? 32 : 16;
+  const r = w0 / Math.max(1, h0);
+  const raw = r >= 1 ? { w: le, h: le / r } : { w: le * r, h: le };
+  const snapv = (v) => Math.min(2048, Math.max(st * 8, Math.round(v / st) * st));
+  F("width").value = snapv(raw.w);
+  F("height").value = snapv(raw.h);
+  syncSize(); save();
+}
+
 export function mmSize(ratio, mp) {
   const [a, b] = ratio.split(":").map(Number);
   const scale = Math.sqrt(mp * 1024 * 1024 / (a * b));
@@ -1094,6 +1113,7 @@ function syncSize() {
   F("mmCanvas").hidden = !mm || auto;
   F("sizeInputs").hidden = mm || auto;
   F("sizeChips").hidden = mm || auto;
+  F("longEdgeRow").hidden = mm || auto;
   const w = +F("width").value, h = +F("height").value;
   $$("#sizeChips .chip").forEach((c) => c.classList.toggle("on", +c.dataset.w === w && +c.dataset.h === h));
   F("sizeInfo").textContent = auto ? "依主圖比例" : `${((w * h) / 1e6).toFixed(2)} MP`;
@@ -1426,7 +1446,10 @@ export function collectParams() {
   if (em === "img2img") { p.denoise = num("denoise"); p.size_mode = F("autoSize").checked ? "auto" : "fixed"; p.pixels = fam() === "anima" ? 1024 * 1536 : 1024 * 1024; }
   if (S.mode === "inpaint") {
     p.denoise = num("denoise"); p.mask = S.mask?.name;
-    p.inpaint = { method: F("ipMethod").value, area: F("ipArea").value, grow: +F("ipGrow").value, blur: +F("ipBlur").value, padding: +F("ipPad").value };
+    // 軟邊重繪：>0 才開 DifferentialDiffusion，數值就是它的 strength（遮罩灰階當重繪強度）
+    const soft = +F("ipSoft").value;
+    p.inpaint = { method: F("ipMethod").value, area: F("ipArea").value, grow: +F("ipGrow").value, blur: +F("ipBlur").value,
+      padding: +F("ipPad").value, soft: soft > 0, soft_strength: Math.max(0.01, soft / 100) };
   }
   if (S.mode === "outpaint") {
     const v = opVals();
@@ -1440,6 +1463,8 @@ export function collectParams() {
   if (S.mode === "sheet") p.sheet = { req: F("sheetReq").value.trim(), ref: S.sheetRef?.name || null, engine: F("sheetEngine")?.value || "auto" };
   if (em === "txt2img" || em === "img2img") {
     p.hires = { enabled: F("hiresOn").checked, scale: num("hiresScale"), denoise: num("hiresDenoise"), upscaler: F("hiresUpscaler").value };
+  // 生成後自動修臉（Impact 逐臉細化）：只對有 CLIP 文字編碼的家族有意義，H3 由後端跳過
+  p.detail_face = { enabled: F("fdOn").checked, max_faces: +F("fdMax").value, denoise: +F("fdDenoise").value };
     p.control = { enabled: F("ctrlOn").checked, type: F("ctrlType").value, preprocess: F("ctrlPre").value, invert: F("ctrlInvert").checked,
       strength: num("ctrlStr"), start: 0, end: num("ctrlEnd"), image: S.ctrl?.name || (em === "img2img" ? p.init_image : null) };
     if (fam() === "moss") {
@@ -1471,7 +1496,8 @@ export function baseParams() {
 const FORM_IDS = ["mmRatio", "mmMp", "mmTiled", "mmTe", "mmPe", "prompt", "negative", "width", "height", "autoSize", "denoise", "ipMethod", "ipArea", "ipGrow", "ipBlur", "ipPad", "upModel", "upScale", "upRefine", "upDenoise",
   "hiresOn", "hiresScale", "hiresDenoise", "hiresUpscaler", "ctrlOn", "ctrlType", "ctrlPre", "ctrlStr", "ctrlEnd", "ctrlInvert", "ctrlMossDepth", "ctrlMossColor", "mossTe", "model", "steps", "cfg", "sampler", "scheduler", "turboLora", "seed", "count", "refPixels",
   "stripEngine", "stripTarget", "stripKeep", "stripRefine", "stripDenoise", "stripMerge", "stripExtra", "stripTags", "sheetEngine", "sheetReq",
-  "opTop", "opBottom", "opLeft", "opRight", "opFeather", "autoDetail", "detailDenoise", "batchLines"];
+  "opTop", "opBottom", "opLeft", "opRight", "opFeather", "autoDetail", "detailDenoise", "batchLines",
+  "ipSoft", "fdOn", "fdMax", "fdDenoise", "longEdge"];
 
 // 網頁剛打開時，模型、取樣器這些下拉選單還沒有選項（要等 onState 讀到清單）。
 // 這時套進去的值先記在這裡，存表單時照用；不然會存成空字串，重新整理後模型被換回預設、步數卻留著
@@ -1484,6 +1510,7 @@ function collectForm() {
 }
 
 function applyForm(f) {
+  const paintOuts = () => { for (const [i, o] of outs) F(o).textContent = F(i).value; };
   for (const id of FORM_IDS) {
     if (!(id in f)) continue;
     const e = F(id);
@@ -1492,6 +1519,8 @@ function applyForm(f) {
     else if (e.tagName === "SELECT" && f[id] !== "" && f[id] != null && ![...e.options].some((o) => o.value === String(f[id]))) pendingSel[id] = f[id];
     else { e.value = f[id]; delete pendingSel[id]; }
   }
+  paintOuts();
+  F("fdRow").hidden = !F("fdOn").checked;
   S.loras = (f.loras || []).map((l) => ({ ...l }));
   if (f.ctrl !== undefined) S.ctrl = f.ctrl;
   if (f.init !== undefined && S.init?.name !== f.init?.name) {
@@ -1523,7 +1552,8 @@ function renderLocked() {
 function restore() {
   const d = {
     prompt: "masterpiece, best quality, safe, 1girl, solo, ", width: 1024, height: 1536, autoSize: true, denoise: 0.6,
-    ipMethod: "lllite", ipArea: "full", ipGrow: 8, ipBlur: 12, ipPad: 64, upScale: "2", upDenoise: 0.3,
+    ipMethod: "lllite", ipArea: "full", ipGrow: 8, ipBlur: 12, ipPad: 64, ipSoft: 100, upScale: "2", upDenoise: 0.3,
+    fdOn: false, fdMax: "2", fdDenoise: 0.45, longEdge: 1280,
     hiresScale: 1.5, hiresDenoise: 0.4, ctrlType: "any", ctrlPre: "canny", ctrlStr: 1, ctrlEnd: 1, ctrlInvert: true, ctrlMossDepth: true, ctrlMossColor: true, mossTe: "9b",
     stripTarget: "female", stripKeep: "all", stripRefine: true, stripDenoise: 0.35, stripMerge: true, stripExtra: "", stripTags: "", sheetReq: "",
     opTop: 0, opBottom: 0, opLeft: 0, opRight: 0, opFeather: 40, autoDetail: false, detailDenoise: 0.4, batchLines: false,
@@ -1559,10 +1589,12 @@ export function applyParams(p, withMode = true) {
   S.family = fam();
   S.loras = (p.loras || []).map((l) => ({ ...l, enabled: true }));
   if (p.hires) { F("hiresOn").checked = !!p.hires.enabled; set("hiresScale", p.hires.scale); set("hiresDenoise", p.hires.denoise); }
+  if (p.detail_face) { F("fdOn").checked = !!p.detail_face.enabled; F("fdRow").hidden = !F("fdOn").checked; set("fdMax", p.detail_face.max_faces); set("fdDenoise", p.detail_face.denoise); }
   if (p.denoise != null) set("denoise", p.denoise);
   // 局部重繪、放大、多圖參考、構圖控制的細項也照那張圖還原（以前只還原重繪幅度：遮罩擴張／柔化／內距回到表單預設，重畫範圍跟原圖不一樣）
   if (p.inpaint && typeof p.inpaint === "object") {
     set("ipMethod", p.inpaint.method); set("ipArea", p.inpaint.area); set("ipGrow", p.inpaint.grow); set("ipBlur", p.inpaint.blur); set("ipPad", p.inpaint.padding);
+    if (p.inpaint.soft != null) set("ipSoft", p.inpaint.soft ? Math.round((+p.inpaint.soft_strength || 1) * 100) : 0);
     F("ipPadRow").hidden = F("ipArea").value !== "masked";
   }
   if (p.upscale && typeof p.upscale === "object") {

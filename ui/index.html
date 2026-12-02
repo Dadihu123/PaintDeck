@@ -298,6 +298,11 @@
       <div class="row gap" id="sizeInputs">
         <input type="number" id="width" step="16" min="256" max="2048" aria-label="寬"><button class="icon" id="swapWH" type="button" title="交換寬高" aria-label="交換寬高">⇄</button><input type="number" id="height" step="16" min="256" max="2048" aria-label="高">
       </div>
+      <div class="row gap wrap" id="longEdgeRow">
+        <label>長邊 <input type="number" id="longEdge" min="256" max="2048" step="16" value="1280" aria-label="長邊"></label>
+        <button class="akey sm" id="longEdgeGo" type="button" title="照目前寬高的比例，把長邊改成這個像素">依比例套用</button>
+        <span class="muted sm">適合「我要長邊 1920」這種需求</span>
+      </div>
       <label class="check" id="autoSizeRow" hidden><input type="checkbox" id="autoSize" checked> 依原圖比例自動決定（約 150 萬像素）</label>
     </section>
 
@@ -314,6 +319,7 @@
         <div><span class="sub">範圍</span><select id="ipArea"><option value="full">整張圖</option><option value="masked">只重繪遮罩區（適合修臉、修手）</option></select></div>
         <div><span class="fader-row"><span class="name">遮罩擴張</span><output id="ipGrowOut" class="vfd"></output></span><input type="range" id="ipGrow" min="0" max="64" step="2" aria-label="遮罩擴張"></div>
         <div><span class="fader-row"><span class="name">邊緣柔化</span><output id="ipBlurOut" class="vfd"></output></span><input type="range" id="ipBlur" min="0" max="48" step="2" aria-label="邊緣柔化"></div>
+        <div><span class="fader-row"><span class="name">軟邊重繪</span><output id="ipSoftOut" class="vfd"></output></span><input type="range" id="ipSoft" min="0" max="100" step="10" aria-label="軟邊重繪"></div>
         <div id="ipPadRow" class="span2"><span class="fader-row"><span class="name">周圍參考範圍</span><output id="ipPadOut" class="vfd"></output></span><input type="range" id="ipPad" min="16" max="256" step="16" aria-label="周圍參考範圍"></div>
       </div>
     </section>
@@ -349,6 +355,11 @@
       </div>
       <label class="check"><input type="checkbox" id="upRefine"> 放大後用 AI 精修細節（較慢，倍率 2 以下建議）</label>
       <div id="upRefineRow" hidden><span class="fader-row"><span class="name">精修幅度</span><output id="upDenoiseOut" class="vfd"></output></span><input type="range" id="upDenoise" min="0.1" max="0.6" step="0.05" aria-label="精修幅度"></div>
+      <label class="check" title="生成後自動偵測臉，把最大的幾張裁出來放大重畫再貼回；只影響臉，其他區域不動（MiniMax H3 Image 不支援）"><input type="checkbox" id="fdOn"> 生成後自動修臉</label>
+      <div id="fdRow" hidden>
+        <div class="row gap wrap"><label>最多 <select id="fdMax"><option>1</option><option selected>2</option><option>3</option><option>4</option></select> 張</label><span class="muted sm">只修畫面裡最大的那幾張</span></div>
+        <div><span class="fader-row"><span class="name">重畫幅度</span><output id="fdDenoiseOut" class="vfd"></output></span><input type="range" id="fdDenoise" min="0.2" max="0.8" step="0.05" aria-label="修臉重畫幅度"></div>
+      </div>
     </section>
 
     <!-- 「一鍵脫衣」的文案由外部內容補丁（feature_strip）在執行期填入，公開版原始碼不含這些文字 -->
