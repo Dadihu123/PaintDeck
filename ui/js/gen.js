@@ -119,6 +119,11 @@ const pickerFam = () => (fam() !== "custom" ? fam() : wfFam() ? (l) => !l.family
 // ---------------------------------------------------------------- 初始化
 let assetDrawer = null;  // 提示詞上面的資產抽屜（assetdrawer.js）
 
+// 滑桿 ↔ 數值顯示的對照（init 和 applyForm 都要用，所以放模組層級）
+const FADER_OUTS = [["denoise", "denoiseOut"], ["ipGrow", "ipGrowOut"], ["ipBlur", "ipBlurOut"], ["ipPad", "ipPadOut"], ["upDenoise", "upDenoiseOut"],
+    ["hiresScale", "hiresScaleOut"], ["hiresDenoise", "hiresDenoiseOut"], ["ctrlStr", "ctrlStrOut"], ["ctrlEnd", "ctrlEndOut"], ["stripDenoise", "stripDenoiseOut"],
+    ["opFeather", "opFeatherOut"], ["detailDenoise", "detailDenoiseOut"], ["ipSoft", "ipSoftOut"], ["fdDenoise", "fdDenoiseOut"]];
+
 export function init() {
   viewsrc.init(show, enableActions);
   prompttabs.init(defaultNeg);
@@ -208,9 +213,7 @@ export function init() {
   });
 
   // 滑桿數值顯示
-  const outs = [["denoise", "denoiseOut"], ["ipGrow", "ipGrowOut"], ["ipBlur", "ipBlurOut"], ["ipPad", "ipPadOut"], ["upDenoise", "upDenoiseOut"],
-    ["hiresScale", "hiresScaleOut"], ["hiresDenoise", "hiresDenoiseOut"], ["ctrlStr", "ctrlStrOut"], ["ctrlEnd", "ctrlEndOut"], ["stripDenoise", "stripDenoiseOut"],
-    ["opFeather", "opFeatherOut"], ["detailDenoise", "detailDenoiseOut"], ["ipSoft", "ipSoftOut"], ["fdDenoise", "fdDenoiseOut"]];
+  const outs = FADER_OUTS;
   for (const [i, o] of outs) F(i).addEventListener("input", () => (F(o).textContent = F(i).value));
   // 一開始就把數值顯示出來（以前要拖過才會出現）
   for (const [i, o] of outs) F(o).textContent = F(i).value;
@@ -1510,7 +1513,7 @@ function collectForm() {
 }
 
 function applyForm(f) {
-  const paintOuts = () => { for (const [i, o] of outs) F(o).textContent = F(i).value; };
+  const paintOuts = () => { for (const [i, o] of FADER_OUTS) F(o).textContent = F(i).value; };
   for (const id of FORM_IDS) {
     if (!(id in f)) continue;
     const e = F(id);
