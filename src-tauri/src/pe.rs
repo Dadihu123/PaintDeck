@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU16, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, OwnedMutexGuard};
@@ -28,6 +28,27 @@ use tokio_util::sync::CancellationToken;
 
 pub const HOST: &str = "127.0.0.1";
 pub const PORT: u16 = 8199;
+
+/// 這次實際用的 port。8199 是 llama-server 的固定位置，但同一個 port 可能被別的程式占走
+/// （2026-12-03 診斷包 diag-1796229035105：Tela 橋接占著 8199，llama-server 綁不上就結束碼 1）。
+/// 佔用時往後找 8200–8214；選定後整個程序都用它，狀態檔也記下來，重開時才對得上還在跑的那顆。
+static ACTUAL_PORT: AtomicU16 = AtomicU16::new(PORT);
+
+fn port() -> u16 {
+    ACTUAL_PORT.load(Ordering::Relaxed)
+}
+
+/// 啟動前挑一個 port：8199 沒人聽、或聽的就是我們的 llama-server → 8199；
+/// 被別的程式占走 → 往後找第一個空的。全都滿了才硬用 8199（讓 log 去說明問題）。
+fn pick_port() -> u16 {
+    let busy = crate::launcher::port_open(PORT);
+    if !busy || win::port_owner(PORT).is_some() {
+        return PORT;
+    }
+    ((PORT + 1)..=(PORT + 15))
+        .find(|p| !crate::launcher::port_open(*p))
+        .unwrap_or(PORT)
+}
 pub const CTX: i64 = 16384;
 /// 生圖助手（adult_vision@9b／35b）的上下文：工作說明＋LoRA 目錄＋工具就要 5～9K，再加每輪的圖和思考，16K 第二輪就滿。
 /// Qwen3.5／3.6 是混合注意力（只有約四分之一層有 KV），32K 多出來的顯存只有幾百 MB；雲端助手也是 32768
@@ -1144,7 +1165,7 @@ impl Core {
     }
 
     pub fn url(&self) -> String {
-        format!("http://{HOST}:{PORT}")
+        format!("http://{HOST}:{}", port())
     }
 
     // ---------------------------------------------------------------- 模型檔
@@ -1621,7 +1642,7 @@ impl Core {
         let s = self.read_state();
         crate::diagnostics::event("llm_stop_requested", json!({"reason":reason,"state":s}));
         let mut pids: Vec<i64> = s.get("pid").and_then(py::int).into_iter().collect();
-        if let Some(orphan) = win::port_owner(PORT).filter(|o| !pids.contains(o)) {
+        if let Some(orphan) = win::port_owner(port()).filter(|o| !pids.contains(o)) {
             pids.push(orphan);
         }
         for &pid in &pids {
@@ -1653,6 +1674,12 @@ impl Core {
         let want = json!({"kind": kind, "ngl": ngl, "model": model_name, "ctx": ctx});
         let _g = win::FileLock::acquire(&self.lock, Duration::from_secs(180))?;
         let mut s = self.read_state();
+        // 上次可能因為 8199 被占走而用了別的 port：先沿用，才對得上還在跑的那顆 llama-server
+        if let Some(p) = s.get("port").and_then(py::int) {
+            if (PORT..=PORT + 15).contains(&(p as u16)) {
+                ACTUAL_PORT.store(p as u16, Ordering::Relaxed);
+            }
+        }
         let same = !s.is_empty()
             && want
                 .as_object()
@@ -1671,6 +1698,12 @@ impl Core {
             py::repr(&Value::Object(s.clone()))
         };
         self.stop_locked(&format!("重開：要 {}，原本 {was}", py::repr(&want)));
+        // 挑 port：8199 被別的程式占走時往後找，硬撞的結果是 llama-server 直接退出（結束碼 1）
+        let p = pick_port();
+        ACTUAL_PORT.store(p, Ordering::Relaxed);
+        if p != PORT {
+            self.log_line(&format!("port {PORT} 被別的程式占用，llama-server 改用 {p}"));
+        }
         before_start(ngl, 0);
         let mut args: Vec<String> = vec![
             "-m".into(),
@@ -1678,7 +1711,7 @@ impl Core {
             "--host".into(),
             HOST.into(),
             "--port".into(),
-            PORT.to_string(),
+            port().to_string(),
             "-c".into(),
             ctx.to_string(),
             "-ngl".into(),
@@ -1759,6 +1792,7 @@ impl Core {
         st.insert("started".into(), json!(now()));
         st.insert("last_used".into(), json!(now()));
         st.insert("busy".into(), json!(0));
+        st.insert("port".into(), json!(port()));
         st.insert("load_seconds".into(), json!(py::round(load, 2)));
         self.write_state(&st);
         self.log_line(&format!("ready pid={pid} load={load:.1}s"));
@@ -1813,8 +1847,17 @@ impl Core {
                     .code()
                     .map(|c| c.to_string())
                     .unwrap_or_else(|| "?".into());
+                // llama 的 log 只會寫一句 bind 失敗，看的人一頭霧水：把「port 被誰占走」直接講清楚
+                let hint = if crate::launcher::port_open(port()) && win::port_owner(port()).is_none() {
+                    format!(
+                        "\n（port {} 被別的程式占用，不是 llama-server。關掉那個程式就會自動恢復；也可以讓它改用別的 port）",
+                        port()
+                    )
+                } else {
+                    String::new()
+                };
                 return err(format!(
-                    "llama-server 啟動失敗（結束碼 {code}）。log 最後幾行：\n{}",
+                    "llama-server 啟動失敗（結束碼 {code}）。log 最後幾行：\n{}{hint}",
                     self.log_tail(15)
                 ));
             }
@@ -1966,14 +2009,14 @@ fn file_name(p: &Path) -> String {
 /// GET /health 回 200＝模型載入完成（載入中是 503）。用最陽春的 HTTP，不需要 async
 fn health(timeout: Duration) -> bool {
     use std::net::{SocketAddr, TcpStream};
-    let addr: SocketAddr = ([127, 0, 0, 1], PORT).into();
+    let addr: SocketAddr = ([127, 0, 0, 1], port()).into();
     let Ok(mut s) = TcpStream::connect_timeout(&addr, timeout) else {
         return false;
     };
     let _ = s.set_read_timeout(Some(timeout));
     let _ = s.set_write_timeout(Some(timeout));
     if s.write_all(
-        format!("GET /health HTTP/1.1\r\nHost: {HOST}:{PORT}\r\nConnection: close\r\n\r\n")
+        format!("GET /health HTTP/1.1\r\nHost: {HOST}:{}\r\nConnection: close\r\n\r\n", port())
             .as_bytes(),
     )
     .is_err()

@@ -7,9 +7,13 @@
  *
  * 不支援（會提示）：ControlNet 控制影片、RefMods 鎖臉、高畫質二采、SelfLift、GGUF 模型。
  */
-import { toast } from "./util.js";
+import { toast, store } from "./util.js";
 
-const BASE = "http://127.0.0.1:8199";
+// 橋接的 port。預設 8199，但 8199 同時是「AI 改寫」llama-server 的固定位置，
+// 兩個一起跑會撞（2026-12-03 診斷包 diag-1796229035105：橋接占著 8199，llama-server 綁不上就退出）。
+// 橋接要換 port 就兩邊一起換：這裡用 store 的 tela_port 覆寫，橋接那支用 TELA_PORT／--port。
+const PORT = +store.get("tela_port", 8199) || 8199;
+const BASE = `http://127.0.0.1:${PORT}`;
 const UI = {};
 
 let inputs = () => ({});
@@ -171,7 +175,7 @@ async function refresh() {
     UI.go.disabled = !info.checkpoint;
     UI.hint.textContent = info.serve?.ready ? "tela serve 已在跑（顯存被佔著）" : "tela serve 閒置中，按「產生」時會自動載入";
   } catch (e) {
-    paintStatus("橋接沒開：先雙擊「啟動 Tela 橋接.bat」（或 node data\\tools\\tela\\tela_bridge.mjs）", "err");
+    paintStatus(`橋接沒開：先雙擊「啟動 Tela 橋接.bat」（或 node data\\tools\\tela\\tela_bridge.mjs --port ${PORT}）。注意 ${PORT} 不能跟 AI 改寫的 llama-server 搶同一個 port`, "err");
     UI.go.disabled = true;
   }
 }
