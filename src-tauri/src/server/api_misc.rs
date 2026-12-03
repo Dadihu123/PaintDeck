@@ -244,9 +244,19 @@ pub async fn lora_meta(State(app): State<Shared>, Body(body): Body) -> ApiResult
 }
 
 // ---------------------------------------------------------------- 綁定站上網址（2026-11-30）
+/// Civitai 把對外入口分成兩個網域：civitai.com（主站）和 civitai.red。兩邊是同一個後端、
+/// 同一把 API key（2026-12 實測 /api/v1/me 兩邊都通），模型頁的網址格式也一樣，所以兩個都算。
+/// 綁定後的 API、封面、下載一律走 civitai.com（程式的金鑰和網址都寫死主站）。
+pub(crate) fn is_civitai_host(host: &str) -> bool {
+    matches!(
+        host,
+        "civitai.com" | "www.civitai.com" | "civitai.red" | "www.civitai.red"
+    )
+}
+
 /// 使用者貼進來的網址 → (modelId, versionId)。目前只認 Civitai：模型頁、帶 modelVersionId 的版本頁、
-/// /model-versions/ 版本頁、下載網址（/api/download/models/）。之後要加 Hugging Face／ModelScope 時擴充這裡，
-/// 沒實作的站台回看得懂的錯誤，不假裝綁得上。
+/// /model-versions/ 版本頁、下載網址（/api/download/models/）；civitai.com 和 civitai.red 都認。
+/// 之後要加 Hugging Face／ModelScope 時擴充這裡，沒實作的站台回看得懂的錯誤，不假裝綁得上。
 pub(crate) fn parse_model_url(raw: &str) -> Result<(Option<i64>, Option<i64>), String> {
     let url = raw.trim();
     if url.is_empty() {
@@ -261,9 +271,9 @@ pub(crate) fn parse_model_url(raw: &str) -> Result<(Option<i64>, Option<i64>), S
     let authority = rest[..host_end].to_ascii_lowercase();
     let host = authority.rsplit('@').next().unwrap_or("").split(':').next().unwrap_or("");
     let tail = &rest[host_end..];
-    if host != "civitai.com" && host != "www.civitai.com" {
+    if !is_civitai_host(host) {
         return Err(format!(
-            "目前只支援 Civitai 的模型頁／版本頁網址（貼進來的是「{host}」）。Hugging Face、ModelScope 之後才會支援。"
+            "目前只支援 Civitai 的模型頁／版本頁網址（貼進來的是「{host}」）。civitai.com 和 civitai.red 都可以貼；Hugging Face、ModelScope 之後才會支援。"
         ));
     }
     let num = |s: &str| -> Option<i64> { s.parse::<i64>().ok().filter(|n| *n > 0) };
@@ -836,11 +846,22 @@ mod tests {
         assert_eq!(parse_model_url("https://civitai.com/api/download/models/789").unwrap(), (None, Some(789)));
         // 大小寫、www、大寫主機名都算
         assert_eq!(parse_model_url("HTTPS://WWW.Civitai.com/models/42").unwrap(), (Some(42), None));
+        // civitai.red 是另一個對外網域（同一個後端、同一把金鑰）：貼哪一種都認，大小寫和 www 一樣算
+        assert_eq!(parse_model_url("https://civitai.red/models/123456").unwrap(), (Some(123456), None));
+        assert_eq!(
+            parse_model_url("https://civitai.red/models/123456/slug?foo=1&modelVersionId=789").unwrap(),
+            (Some(123456), Some(789))
+        );
+        assert_eq!(parse_model_url("https://www.civitai.red/model-versions/789").unwrap(), (None, Some(789)));
+        assert_eq!(parse_model_url("https://civitai.red/api/download/models/789").unwrap(), (None, Some(789)));
+        assert_eq!(parse_model_url("HTTPS://WWW.CIVITAI.RED/models/42").unwrap(), (Some(42), None));
         // 看不懂的、還沒支援的站台、不是網址的：都要有話說，不能靜靜回空
         assert!(parse_model_url("").unwrap_err().contains("先貼上"));
         assert!(parse_model_url("civitai.com/models/1").unwrap_err().contains("https://"));
         assert!(parse_model_url("https://huggingface.co/foo/bar").unwrap_err().contains("只支援 Civitai"));
         assert!(parse_model_url("https://civitai.com/user/someone").unwrap_err().contains("看不懂"));
+        // 長得像但不是：不能因為結尾一樣就放行
+        assert!(parse_model_url("https://civitai.red.evil.com/models/1").unwrap_err().contains("只支援 Civitai"));
     }
 
     /// 合併標籤／觸發詞：忽略大小寫去重、原本的順序不動

@@ -1,7 +1,7 @@
 // 設定頁「模型與工作流」（2026-10-21）：外部模型資料夾（電腦裡本來就有的模型原地使用）、掃描、加裝模型（拖檔案、貼網址、從路徑複製）、
 // 生圖工作流組（匯入 ComfyUI 的工作流：什麼格式都收；一組可以放好幾個模式；生成頁模型選單最後面「⚙ 生圖工作流」）、取代內建功能、模型總覽。
 // 後端在 server\api_models.rs、model_dirs.rs、api_wf.rs、image_wf.rs、wf_import.rs
-import { $, el, api, toast, fmtBytes } from "./util.js";
+import { $, el, api, toast, fmtBytes, siteUrl } from "./util.js";
 import { app } from "./state.js";
 import { tr } from "./i18n.js";
 import { exportSet } from "./wfpanel.js";
@@ -252,8 +252,10 @@ async function copyIn() {
 
 const DL_ROWS = new Map();
 async function download() {
-  const url = $("#mdUrl").value.trim();
-  if (!url) return toast("先貼網址", "err");
+  const pasted = $("#mdUrl").value.trim();
+  if (!pasted) return toast("先貼網址", "err");
+  // Civitai 的 civitai.red 換回 civitai.com（同一個後端、同一把金鑰；舊版主程式只認主站）
+  const url = siteUrl(pasted);
   try {
     const r = await api("/api/models/download", { json: { url, kind: $("#mdAddKind").value } });
     $("#mdUrl").value = "";

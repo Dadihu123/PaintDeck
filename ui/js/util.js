@@ -2,6 +2,12 @@
 export const $ = (s, root = document) => root.querySelector(s);
 export const $$ = (s, root = document) => [...root.querySelectorAll(s)];
 
+// Civitai 把對外入口分成 civitai.com（主站）和 civitai.red 兩個網域：同一個後端、同一把 API key、網址格式一樣。
+// 程式的 API、封面、下載網址和金鑰都走主站，所以貼 civitai.red 的網址時先換回 civitai.com，使用者不用自己手改。
+// 只換主機名，路徑和 ?modelVersionId= 這類參數原樣留著。
+const CIVITAI_RED = /^(https?:)\/\/(?:www\.)?civitai\.red(?=[/:?#]|$)/i;
+export const siteUrl = (url) => String(url ?? "").replace(CIVITAI_RED, "$1//civitai.com");
+
 export function el(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {

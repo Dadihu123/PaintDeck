@@ -317,11 +317,17 @@ fn dl_set(id: u64, f: impl FnOnce(&mut Map<String, Value>)) {
     }
 }
 
-/// 網頁上的網址 → 真的下載網址。Hugging Face 的 /blob/ 換 /resolve/；Civitai 模型頁換成下載 API
+/// 網頁上的網址 → 真的下載網址。Hugging Face 的 /blob/ 換 /resolve/；Civitai 模型頁換成下載 API。
+/// Civitai 的 civitai.red 是另一個對外網域（同一個後端、同一把金鑰），一律先換回 civitai.com：
+/// 金鑰只送主站，下載 API 也只有主站那一份。
 pub fn download_url(raw: &str) -> Result<String, String> {
-    let u = reqwest::Url::parse(raw.trim()).map_err(|_| "網址看不懂：要是 https:// 開頭的完整網址".to_string())?;
+    let mut u = reqwest::Url::parse(raw.trim()).map_err(|_| "網址看不懂：要是 https:// 開頭的完整網址".to_string())?;
     if !matches!(u.scheme(), "https" | "http") {
         return Err("只能下載 http／https 網址".into());
+    }
+    let host = u.host_str().unwrap_or("").to_lowercase();
+    if host == "civitai.red" || host == "www.civitai.red" {
+        u.set_host(Some("civitai.com")).map_err(|_| "網址看不懂：主機名稱怪怪的".to_string())?;
     }
     let host = u.host_str().unwrap_or("").to_lowercase();
     if host.ends_with("huggingface.co") {
@@ -771,6 +777,15 @@ mod tests {
         assert_eq!(
             download_url("https://civitai.com/models/123/some-name?modelVersionId=456").unwrap(),
             "https://civitai.com/api/download/models/456"
+        );
+        // civitai.red：同一個後端，換回主站再組下載網址（金鑰只送 civitai.com）
+        assert_eq!(
+            download_url("https://civitai.red/models/123/some-name?modelVersionId=456").unwrap(),
+            "https://civitai.com/api/download/models/456"
+        );
+        assert_eq!(
+            download_url("https://www.civitai.red/api/download/models/456?type=LORA").unwrap(),
+            "https://civitai.com/api/download/models/456?type=LORA"
         );
         assert!(download_url("https://civitai.com/models/123").is_err());
         assert!(download_url("ftp://x/y.safetensors").is_err());

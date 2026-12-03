@@ -1,5 +1,5 @@
 // LoRA：已安裝清單頁、挑選視窗（加到生成）、觸發詞與預設強度編輯、移到待刪除
-import { $, el, api, toast, openModal, closeModal, debounce, store, pickFile, makeDrop, tipFor, peekFor } from "./util.js";
+import { $, el, api, toast, openModal, closeModal, debounce, store, pickFile, makeDrop, tipFor, peekFor, siteUrl } from "./util.js";
 import { app } from "./state.js";
 import { setIc } from "./deck.js";
 
@@ -652,6 +652,8 @@ export function userNoteOf(name) {
 }
 
 // ---------------------------------------------------------------- 綁定站上網址（Civitai；之後可擴充其他站台）
+// Civitai 的 civitai.red 是另一個入口（同一個後端、同一把金鑰）：貼進來時先用 util.js 的 siteUrl 換回 civitai.com。
+// 新版主程式自己也認 civitai.red（parse_model_url），這裡對舊版主程式一樣有效。
 let bindLora = null, bindInfo = null;
 const SITE_NAME = { civitai: "Civitai" };
 function bindNowText(l) {
@@ -724,15 +726,16 @@ async function openBind(l) {
   $("#lbindUrl").value = url;
   $("#lbindMsg").textContent = url
     ? "按「讀取」看站上的資料；已經綁過的話，可以直接換成別的網址。"
-    : "貼上 Civitai 的模型頁或版本頁網址（例：https://civitai.com/models/123456?modelVersionId=789），按「讀取」先看會抓到什麼。";
+    : "貼上 Civitai 的模型頁或版本頁網址（civitai.com 或 civitai.red 都可以，例：https://civitai.com/models/123456?modelVersionId=789），按「讀取」先看會抓到什麼。";
   paintBind(null);
   openModal("#loraBind");
   setTimeout(() => $("#lbindUrl").focus(), 30);
 }
 async function doBindPreview() {
   if (!bindLora) return;
-  const url = $("#lbindUrl").value.trim();
-  if (!url) { toast("先貼上模型頁網址", "err"); return; }
+  const pasted = $("#lbindUrl").value.trim();
+  if (!pasted) { toast("先貼上模型頁網址", "err"); return; }
+  const url = siteUrl(pasted);
   const btn = $("#lbindFetch");
   btn.disabled = true;
   $("#lbindMsg").textContent = "讀取中…";
@@ -740,7 +743,9 @@ async function doBindPreview() {
     const r = await api("/api/loras/bind", { json: { name: bindLora.name, url } });
     // 用剛讀到的資料當「現在有什麼」的參考，但已經存下來的還是以本機為準
     paintBind(r.preview);
-    $("#lbindMsg").textContent = "讀到了。勾選要套用的欄位，再按「套用」。";
+    $("#lbindMsg").textContent = url !== pasted
+      ? "讀到了（civitai.red 的網址已自動換成 civitai.com）。勾選要套用的欄位，再按「套用」。"
+      : "讀到了。勾選要套用的欄位，再按「套用」。";
   } catch (e) {
     paintBind(null);
     $("#lbindMsg").textContent = "讀取失敗：" + e.message;
@@ -752,7 +757,7 @@ async function doBindPreview() {
 async function doBindApply() {
   const l = bindLora;
   if (!l || !bindInfo) return;
-  const url = $("#lbindUrl").value.trim();
+  const url = siteUrl($("#lbindUrl").value.trim());
   const val = (sel) => !!$(sel)?.checked;
   const fields = { title: val("#lbind-title"), tags: val("#lbind-tags"), triggers: val("#lbind-triggers"), cover: val("#lbind-cover") };
   const replace = { tags: val("#lbind-rep-tags"), triggers: val("#lbind-rep-triggers") };
