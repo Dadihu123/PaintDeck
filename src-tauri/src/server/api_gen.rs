@@ -505,7 +505,7 @@ fn ignored_notes(p: &Map<String, Value>, fam: &str, mode: &str) -> Vec<String> {
                 let n = n.to_lowercase();
                 n.contains("a2r") || n.contains("2real") || n.contains("charref") || n.contains("anime2real") || n.contains("moss_edit")
             })
-            .map(|n| n.rsplit(|c| c == '\\' || c == '/').next().unwrap_or(n).to_string())
+            .map(|n| n.rsplit(['\\', '/']).next().unwrap_or(n).to_string())
             .collect();
         if !bad.is_empty() {
             out.push(format!(
