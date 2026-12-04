@@ -3,10 +3,31 @@ export const $ = (s, root = document) => root.querySelector(s);
 export const $$ = (s, root = document) => [...root.querySelectorAll(s)];
 
 // Civitai 把對外入口分成 civitai.com（主站）和 civitai.red 兩個網域：同一個後端、同一把 API key、網址格式一樣。
-// 程式的 API、封面、下載網址和金鑰都走主站，所以貼 civitai.red 的網址時先換回 civitai.com，使用者不用自己手改。
+// 但「API」和「網頁」要分開看：
+//   API／下載／封面／金鑰：兩邊都通，一律走 civitai.com（貼 .red 時先換回主站）。
+//   網頁：.com 會擋掉一部分模型頁（.red 才看得到），所以「在 C 站開啟」預設用 .red，設定頁可以改回 .com。
 // 只換主機名，路徑和 ?modelVersionId= 這類參數原樣留著。
-const CIVITAI_RED = /^(https?:)\/\/(?:www\.)?civitai\.red(?=[/:?#]|$)/i;
-export const siteUrl = (url) => String(url ?? "").replace(CIVITAI_RED, "$1//civitai.com");
+const CIVITAI_HOST = /^(https?:)\/\/(?:www\.)?civitai\.(?:com|red)(?=[/:?#]|$)/i;
+export const isCivitaiUrl = (url) => CIVITAI_HOST.test(String(url ?? ""));
+export const siteUrl = (url, host = "civitai.com") => String(url ?? "").replace(CIVITAI_HOST, `$1//${host}`);
+
+// C 站網頁連結用哪個網域：預設 civitai.red（看得到在 .com 被擋的模型），設定頁可改成 civitai.com
+export const WEB_DOMAIN_KEY = "civitai_web";
+export const civitaiWebDomain = () => (store.get(WEB_DOMAIN_KEY, "red") === "com" ? "civitai.com" : "civitai.red");
+export const otherCivitaiDomain = () => (civitaiWebDomain() === "civitai.red" ? "civitai.com" : "civitai.red");
+/** 開在瀏覽器的站上網頁：Civitai 的網址換成設定的網域，其他站原樣 */
+export const webUrl = (url) => (isCivitaiUrl(url) ? siteUrl(url, civitaiWebDomain()) : String(url ?? ""));
+
+/** 站上網頁的 ↗ 連結：href 用設定的網域；按住 Shift 點＝改用另一個網域（.red 打不開時換 .com 試） */
+export function siteAnchor(url, title, cls = "icon") {
+  const a = el("a", { class: cls, href: webUrl(url), target: "_blank", rel: "noopener", title, "aria-label": title }, "↗");
+  a.addEventListener("click", (e) => {
+    if (!e.shiftKey || !isCivitaiUrl(url)) return;
+    e.preventDefault();
+    window.open(siteUrl(url, otherCivitaiDomain()), "_blank", "noopener");
+  });
+  return a;
+}
 
 export function el(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);

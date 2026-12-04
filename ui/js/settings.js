@@ -1,5 +1,5 @@
 // 設定：Civitai API key、成人預覽模糊、預設負面提示詞、AI 改寫、影片模型、模型與工作流（models.js）、匯出／匯入、恢復原廠（可救回）
-import { $, el, api, toast, copyText } from "./util.js";
+import { $, el, api, toast, copyText, store, WEB_DOMAIN_KEY } from "./util.js";
 import { app } from "./state.js";
 import * as i18n from "./i18n.js";
 import { resetDock } from "./dock.js";
@@ -62,6 +62,13 @@ export function init() {
       await app.refreshState();
       toast("已儲存", "ok");
     } catch (e) { toast("儲存失敗：" + e.message, "err"); }
+  };
+  // C 站網頁連結的網域：.com 會擋掉一部分模型頁，.red 看得到；只影響開網頁，API／下載／金鑰照舊走 civitai.com
+  $("#setCivitaiWeb").value = store.get(WEB_DOMAIN_KEY, "red") === "com" ? "com" : "red";
+  $("#setCivitaiWeb").onchange = () => {
+    const v = $("#setCivitaiWeb").value === "com" ? "com" : "red";
+    store.set(WEB_DOMAIN_KEY, v);
+    toast(v === "com" ? "之後「在 C 站開啟」會用 civitai.com" : "之後「在 C 站開啟」會用 civitai.red", "ok");
   };
   // 魔塔金鑰（下載中心，server\api_hub.rs）：只回有沒有填，不回內容
   const msSave = async (key) => {

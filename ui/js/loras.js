@@ -1,5 +1,5 @@
 // LoRA：已安裝清單頁、挑選視窗（加到生成）、觸發詞與預設強度編輯、移到待刪除
-import { $, el, api, toast, openModal, closeModal, debounce, store, pickFile, makeDrop, tipFor, peekFor, siteUrl } from "./util.js";
+import { $, el, api, toast, openModal, closeModal, debounce, store, pickFile, makeDrop, tipFor, peekFor, siteUrl, webUrl, siteAnchor } from "./util.js";
 import { app } from "./state.js";
 import { setIc } from "./deck.js";
 
@@ -276,9 +276,9 @@ function row(l) {
       iconBtn("tags", "編輯標籤", "標籤", () => editTags(l)),
       iconBtn("tip", "改用途（助手挑 LoRA 看的一句話）", "改用途", () => editAgentDesc(l)),
       iconBtn("memo", l.user_note ? "看／改我的備註" : "加我的備註（只給自己看）", "我的備註", () => editUserNote(l)),
-      iconBtn("external", u ? `已綁定：${u}` : "綁定站上網址（Civitai）", u ? "已綁定站上網址" : "綁定站上網址", () => openBind(l)),
+      iconBtn("external", u ? `已綁定：${webUrl(u)}` : "綁定站上網址（Civitai）", u ? "已綁定站上網址" : "綁定站上網址", () => openBind(l)),
       el("button", { class: "icon", title: "收藏", "aria-label": "收藏", onclick: () => setMeta(l, { fav: !l.fav }, true) }, l.fav ? "★" : "☆"),
-      u ? el("a", { class: "icon", href: u, target: "_blank", rel: "noopener", title: `在 ${srcName(l)} 開啟`, "aria-label": `在 ${srcName(l)} 開啟` }, "↗") : null));
+      u ? siteAnchor(u, `在 ${srcName(l)} 開啟`) : null));
 }
 
 /** 小圖示按鈕（列表模式空間有限）：title＋aria-label 都有，鍵盤也按得到。
@@ -337,9 +337,9 @@ function card(l) {
         el("button", { class: "btn sm", title: "編輯標籤（可用標籤池快速加回來）", onclick: () => editTags(l) }, "標籤"),
         el("button", { class: "btn sm", title: "生圖助手靠這句話決定什麼時候掛這個 LoRA", onclick: () => editAgentDesc(l) }, "改用途"),
         el("button", { class: "btn sm", title: "我的備註：只給自己看，不會給助手挑 LoRA，也不會進提示詞", onclick: () => editUserNote(l) }, l.user_note ? "備註 ✎" : "加備註"),
-        el("button", { class: "btn sm", title: u ? `已綁定：${u}\n可以換網址或解除綁定` : "貼上 Civitai 模型頁網址，抓標題、標籤、觸發詞、封面（先預覽再套用）", onclick: () => openBind(l) }, u ? "已綁定" : "綁定網址"),
+        el("button", { class: "btn sm", title: u ? `已綁定：${webUrl(u)}\n可以換網址或解除綁定` : "貼上 Civitai 模型頁網址，抓標題、標籤、觸發詞、封面（先預覽再套用）", onclick: () => openBind(l) }, u ? "已綁定" : "綁定網址"),
         el("button", { class: "icon", title: "收藏", "aria-label": "收藏", onclick: () => setMeta(l, { fav: !l.fav }, true) }, l.fav ? "★" : "☆"),
-        u ? el("a", { class: "icon", href: u, target: "_blank", rel: "noopener", title: `在 ${srcName(l)} 開啟`, "aria-label": `在 ${srcName(l)} 開啟` }, "↗") : null,
+        u ? siteAnchor(u, `在 ${srcName(l)} 開啟`) : null,
         el("button", { class: "btn sm danger", title: "把這個 LoRA 檔搬到「待刪除」資料夾（不是真的刪，搬回去就能再用）", onclick: () => remove(l) }, "移到待刪除"))));
 }
 

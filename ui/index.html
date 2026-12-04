@@ -1557,6 +1557,14 @@
       <div class="muted sm">部分模型需要登入 Civitai 才能下載。到 civitai.com → 帳號設定 → API Keys 建立一組，貼在這裡（只存在你這台電腦）。</div>
       <div class="row gap"><input type="password" id="setKey" placeholder="未設定" autocomplete="off"><button class="akey" id="setKeySave" type="button">儲存</button></div>
       <div class="muted sm" id="setKeyState"></div>
+      <div class="muted sm" style="margin-top:12px">C 站網頁連結（「在 C 站開啟」）用哪個網域：civitai.com 會擋掉一部分模型頁，civitai.red 看得到。只影響網頁；API key、下載、封面照舊走 civitai.com。</div>
+      <div class="row gap wrap">
+        <select id="setCivitaiWeb" aria-label="C 站網頁連結用哪個網域">
+          <option value="red">civitai.red（推薦）</option>
+          <option value="com">civitai.com</option>
+        </select>
+        <span class="muted sm">按住 Shift 點連結＝用另一個網域開</span>
+      </div>
     </section>
     <section class="box" id="setMsBox">
       <label for="setMsKey">魔塔（ModelScope）Access Token</label>

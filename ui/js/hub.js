@@ -2,7 +2,7 @@
 // 來源（C 站／魔塔／RunningHub）→ 種類（LoRA、主模型、VAE、工作流）→ 關鍵字、底模（站內的家族）、排序 → 卡片。
 // 下載進度：C 站的 LoRA 走 civitai.rs（ws 的 download 事件，key＝版本編號），其他走 /api/models/downloads（輪詢）。
 // 工作流：匯入生圖站（/api/hub/workflow 拿檔 → 設定頁的工作流匯入）；RunningHub 的還可以「在 RunningHub 跑」（花錢，先試算再問）。
-import { $, $$, el, api, toast, fmtN, fmtBytes, store, openModal, makeDrop, pickFile, uploadFile, tipFor, peekFor } from "./util.js";
+import { $, $$, el, api, toast, fmtN, fmtBytes, store, openModal, makeDrop, pickFile, uploadFile, tipFor, peekFor, siteAnchor } from "./util.js";
 import { app } from "./state.js";
 import * as models from "./models.js";
 
@@ -235,7 +235,8 @@ function view(it) {
   openModal("#hubView");
 }
 
-const link = (it) => el("a", { class: "icon", href: it.url, target: "_blank", rel: "noopener", title: `在${SRC_SHORT[it.source]}開啟` }, "↗");
+// 開在瀏覽器的模型頁：C 站預設用 civitai.red（.com 會擋掉一部分模型），設定頁可改；Shift 點＝另一個網域
+const link = (it) => siteAnchor(it.url, `在${SRC_SHORT[it.source]}開啟`);
 
 /** C 站 LoRA／主模型／VAE：版本選單（同一個模型有好幾個版本）、檔案選單（一個版本有好幾個模型檔，例如 fp16／fp32） */
 function civitaiPart(c, body) {
