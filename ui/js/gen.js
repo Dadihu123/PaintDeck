@@ -295,7 +295,22 @@ export function init() {
 
   // 輸入圖
   const setInitFile = async (f) => { try { setInit(await uploadFile(f)); } catch (e) { toast(e.message, "err"); } };
-  makeDrop(F("initDrop"), setInitFile);
+  // 拖曳：用 document 委派（#initDrop 的顯示由 viewsrc 控制，直接綁在節點上實測拖不進去）
+  document.addEventListener("dragover", (e) => {
+    const z = e.target.closest?.("#initDrop");
+    if (!z || !e.dataTransfer?.types?.includes("Files")) return;
+    e.preventDefault();
+    z.classList.add("over");
+  });
+  document.addEventListener("dragleave", (e) => { e.target.closest?.("#initDrop")?.classList.remove("over"); });
+  document.addEventListener("drop", (e) => {
+    const z = e.target.closest?.("#initDrop");
+    if (!z) return;
+    e.preventDefault();
+    z.classList.remove("over");
+    const f = [...(e.dataTransfer?.files || [])].find((x) => x.type.startsWith("image/"));
+    if (f) setInitFile(f);
+  });
   F("initPick").onclick = async () => { const f = await pickFile(); if (f) setInitFile(f); };
   F("initFromGallery").onclick = () => pickFromGallery(async (rec) => setInit(await api("/api/to_input", { json: { id: rec.id } })));
   F("maskEdit").onclick = () => S.init && mask.open(S.init, (m) => { S.mask = m; showInit(); });
@@ -645,16 +660,13 @@ const editOn = () => fam() === "moss" && S.mode === "img2img" && F("mossEdit").c
 // 漫改真人（2026-12-03）：四條編輯 LoRA 都是「圖生圖 + TextEncodeMOSSImageEdit」才有效果，
 // 掛在普通文生圖上不會作用。選了會自動掛 LoRA（0.8）、打開「照指令改圖」、把觸發詞補進提示詞。
 const MOSS_A2R = [
-  { id: "a2r3000", label: "漫轉真 A2R（3000 步）", trigger: "A2R", strength: 0.8,
-    rel: "loras/moss/Excellent-Loras/真漫转换/漫转真Moss_SFT_Edit_A2R_v1_000003000.safetensors",
-    re: /A2R_v1_000003000|漫转真Moss_SFT_Edit_A2R_v1_000003000/i },
-  { id: "a2r6000", label: "漫轉真 A2R（6000 步）", trigger: "A2R", strength: 0.8,
+  { id: "a2r6000", label: "漫轉真 A2R（6000 步）", trigger: "A2R", strength: 1.0,
     rel: "loras/moss/Excellent-Loras/真漫转换/Moss_SFT_Edit_A2R_v1_000006000.safetensors",
     re: /Moss_SFT_Edit_A2R_v1_000006000/i },
-  { id: "no1", label: "NO1 anime2real（無觸發詞）", trigger: "", strength: 0.8,
+  { id: "no1", label: "NO1 anime2real（無觸發詞）", trigger: "", strength: 1.0,
     rel: "loras/moss/Excellent-Loras/真漫转换/NO1.anime2real.safetensors",
     re: /NO1\.anime2real/i },
-  { id: "realism", label: "Realism Transform", trigger: "transform to realism", strength: 0.8,
+  { id: "realism", label: "Realism Transform", trigger: "transform to realism", strength: 1.0,
     rel: "loras/moss/moss_realism_transform.safetensors",
     re: /moss_realism_transform/i },
 ].map((a) => listed({ ...a }));
@@ -662,7 +674,7 @@ const a2rCur = () => MOSS_A2R.find((a) => S.loras.some((l) => l.enabled && a.is(
 
 // 換人／換衣（2026-12-04）：兩者都靠「編輯編碼＋多張參考圖」，所以選了會自動打開「照指令改圖」。
 // 提示詞範本用「第N張」指參考圖（MOSS 沒有 <imageN> 語法，refs.js 插進去的也是這個寫法）。
-const MOSS_CHARREF = listed({ re: /moss_image_charref/i, rel: "loras/moss/Excellent-Loras/EDIT/moss_image_charref_v2.safetensors", strength: 0.8 });
+const MOSS_CHARREF = listed({ re: /moss_image_charref/i, rel: "loras/moss/Excellent-Loras/EDIT/moss_image_charref_v2.safetensors", strength: 1.0 });
 const MOSS_TASK = {
   character: {
     title: "換人物",
@@ -689,7 +701,7 @@ function setMossTask(id) {
     // 角色參考 LoRA（有裝才加）
     if (t.lora && !S.loras.some((l) => l.enabled && MOSS_CHARREF.is(l.name))) {
       const l = (app.state?.models?.loras || []).find((x) => MOSS_CHARREF.is(x.name));
-      if (l) S.loras.push({ name: l.name, strength: MOSS_CHARREF.strength, enabled: true, title: l.title, min: l.min, max: l.max, slider: l.slider });
+      if (l) S.loras.push({ name: l.name, strength: typeof l.strength === "number" ? l.strength : MOSS_CHARREF.strength, enabled: true, title: l.title, min: l.min, max: l.max, slider: l.slider });
     }
     if (!t.lora) S.loras = S.loras.filter((x) => !MOSS_CHARREF.is(x.name));
     // 提示詞範本：已經有「第1張」就不重複塞
@@ -736,7 +748,9 @@ function setMossA2R(id) {
     F("mossA2R").value = "";
     return fetchListed(pick.rel, ` ${pick.label}`, "?", () => setMossA2R(pick.id));
   }
-  S.loras.push({ name: l.name, strength: pick.strength, enabled: true, title: l.title, min: l.min, max: l.max, slider: l.slider });
+  // 強度：LoRA 頁設定過的預設值優先（使用者調成 1.0 就用 1.0），沒設定才用工作流的建議值
+  const st = typeof l.strength === "number" ? l.strength : pick.strength;
+  S.loras.push({ name: l.name, strength: st, enabled: true, title: l.title, min: l.min, max: l.max, slider: l.slider });
   // 編輯 LoRA 只有 edit 編碼才有效：沒開就順便開（會自己補 chinoll 的判斷在 setMossEdit 裡）
   if (!F("mossEdit").checked) setMossEdit(true); else renderLoras();
   addPromptWord(pick.trigger);
@@ -755,6 +769,13 @@ function syncA2R() {
 }
 function setMossEdit(on) {
   F("mossEdit").checked = on;
+  // 編輯編碼就是整張重畫：開著時重繪幅度必須是 1（工作流的 KSampler denoise 都是 1），關掉回到 MOSS 圖生圖建議值 0.6
+  if (on) {
+    F("denoise").value = 1;
+  } else if (+F("denoise").value >= 0.999) {
+    F("denoise").value = 0.6;
+  }
+  if (F("denoiseOut")) F("denoiseOut").textContent = F("denoise").value;
   if (on && !S.loras.some((l) => l.enabled && /edit|a2r|2real|2anime/i.test(l.name))) {
     const l = (app.state?.models?.loras || []).find((x) => MOSS_EDIT.is(x.name));
     if (!l) fetchListed("loras/moss/moss_edit_chinoll.safetensors", " MOSS 編輯 LoRA", "300 MB", () => F("mossEdit").checked && setMossEdit(true));
@@ -799,7 +820,11 @@ function setMossAccel(id) {
   const before = accelCur();
   S.loras = S.loras.filter((x) => !accelOf(x.name));
   if (!pick) {
-    F("steps").value = S.fastPrevSteps && S.fastPrevSteps !== (before ? before.steps : 0) ? S.fastPrevSteps : MOSS_STEPS_NORMAL;
+    // 關掉＝回到 MOSS 官方預設（25 步、CFG 3、euler＋sgm_uniform）；不要記住「上次是多少」，
+    // 那樣從別的加速檔切回來會卡在奇怪的值
+    F("steps").value = MOSS_STEPS_NORMAL;
+    F("cfg").value = 3;
+    pick("sampler", "euler"); pick("scheduler", "sgm_uniform");
     renderLoras(); syncAccel(); modelHint(); save();
     return;
   }
@@ -809,8 +834,8 @@ function setMossAccel(id) {
     F("mossAccel").value = before ? before.id : "";
     return fetchListed(pick.rel, ` MOSS「${pick.label}」加速 LoRA`, "?", () => setMossAccel(pick.id));
   }
-  if (!S.fastPrevSteps) S.fastPrevSteps = +F("steps").value || MOSS_STEPS_NORMAL;
-  S.loras.push({ name: l.name, strength: pick.strength, enabled: true, title: l.title, min: l.min, max: l.max, slider: l.slider });
+  const st = typeof l.strength === "number" ? l.strength : pick.strength;
+  S.loras.push({ name: l.name, strength: st, enabled: true, title: l.title, min: l.min, max: l.max, slider: l.slider });
   F("steps").value = pick.steps;
   if (pick.cfg) F("cfg").value = pick.cfg;
   renderLoras(); syncAccel(); modelHint(); familyUI(); save();
@@ -1603,6 +1628,10 @@ export function collectParams() {
     p.size_mode = F("autoSize").checked ? "auto" : "fixed"; p.pixels = 1024 * 1024; p.ref_pixels = +F("refPixels").value;
   } else if (S.mode !== "txt2img") {
     p.init_image = S.init?.name || refs.get()[0]?.name;
+    // MOSS 的圖生圖不會變 multiref（後端沒有那條分支），但參考圖要送：編輯編碼的 images 是 autogrow
+    if (fam() === "moss" && refs.get().length > 1) {
+      p.refs = refs.get().map((r) => ({ image: r.name, role: r.role, width: r.width, height: r.height }));
+    }
   }
   if (em === "img2img") { p.denoise = num("denoise"); p.size_mode = F("autoSize").checked ? "auto" : "fixed"; p.pixels = fam() === "anima" ? 1024 * 1536 : 1024 * 1024; }
   if (S.mode === "inpaint") {

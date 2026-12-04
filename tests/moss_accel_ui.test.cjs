@@ -50,9 +50,10 @@ test('MOSS 多參考：上限 4、提示詞用「第N張」', () => {
 
 test('漫改真人：四條 A2R／寫實 LoRA 的比對規則與觸發詞', () => {
   const t = table('MOSS_A2R');
-  assert.deepEqual(t.map((x) => x.id), ['a2r3000', 'a2r6000', 'no1', 'realism']);
+  assert.deepEqual(t.map((x) => x.id), ['a2r6000', 'no1', 'realism'], '3000 步那條效果太差已移除');
   const hit = (name) => t.filter((x) => x.re.test(name)).map((x) => x.id);
-  assert.deepEqual(hit('moss\\Excellent-Loras\\真漫转换\\漫转真Moss_SFT_Edit_A2R_v1_000003000.safetensors'), ['a2r3000']);
+  // 3000 步那條已移除：同一個檔名不該再命中任何一條
+  assert.deepEqual(hit('moss\\Excellent-Loras\\真漫转换\\漫转真Moss_SFT_Edit_A2R_v1_000003000.safetensors'), []);
   assert.deepEqual(hit('moss\\Excellent-Loras\\真漫转换\\Moss_SFT_Edit_A2R_v1_000006000.safetensors'), ['a2r6000']);
   assert.deepEqual(hit('moss\\Excellent-Loras\\真漫转换\\NO1.anime2real.safetensors'), ['no1']);
   assert.deepEqual(hit('moss\\moss_realism_transform.safetensors'), ['realism']);
@@ -62,11 +63,11 @@ test('漫改真人：四條 A2R／寫實 LoRA 的比對規則與觸發詞', () =
   assert.deepEqual(hit('qwen21\\Anime2Real _Alpha.safetensors'), []);
   // 觸發詞與強度
   const seg = (id) => src.slice(src.indexOf(`id: "${id}"`), src.indexOf(`id: "${id}"`) + 320);
-  assert.match(seg('a2r3000'), /trigger: "A2R"/);
   assert.match(seg('a2r6000'), /trigger: "A2R"/);
   assert.match(seg('no1'), /trigger: ""/);
   assert.match(seg('realism'), /trigger: "transform to realism"/);
-  for (const id of ['a2r3000', 'a2r6000', 'no1', 'realism']) assert.match(seg(id), /strength: 0\.8/);
+  // 工作流實測值：A2R／Realism 都用 1.0（MOSS-Image-动漫转真实流、Realism transform.png 內嵌流程）
+  for (const id of ['a2r6000', 'no1', 'realism']) assert.match(seg(id), /strength: 1\.0/);
 });
 
 test('漫改真人接線：下拉、自動開「照指令改圖」、取消時一併收掉', () => {
@@ -110,4 +111,21 @@ test('換人／換衣：範本指向第1／第2張，角色參考 LoRA 有對照
     assert.ok(html.includes(`id="${id}"`), id);
   }
   assert.match(html, /<option value="ai-toolkit \(kv_cache off\)">/);
+});
+
+test('修正：加速關閉回 25 步／CFG 3、照指令改圖把重繪設 1、MOSS 圖生圖送 refs、拖曳改委派', () => {
+  // 1) 關加速 → 回到官方預設，不再記住上一次的值
+  assert.match(src, /F\("steps"\)\.value = MOSS_STEPS_NORMAL;\n    F\("cfg"\)\.value = 3;/);
+  assert.doesNotMatch(src, /fastPrevSteps/);
+  // 2) 開「照指令改圖」→ denoise 1；關掉且還是 1 → 回 0.6
+  assert.match(src, /if \(on\) \{\n    F\("denoise"\)\.value = 1;/);
+  assert.match(src, /else if \(\+F\("denoise"\)\.value >= 0\.999\) \{\n    F\("denoise"\)\.value = 0\.6;/);
+  // 8) MOSS 圖生圖要把 refs 送出去（不然第 2 張永遠到不了後端）
+  assert.match(src, /if \(fam\(\) === "moss" && refs\.get\(\)\.length > 1\) \{/);
+  // 7) 拖曳改成 document 委派，且不重複走 makeDrop
+  assert.match(src, /e\.target\.closest\?\.\("#initDrop"\)/);
+  assert.doesNotMatch(src, /makeDrop\(F\("initDrop"\)/);
+  // 強度以 LoRA 頁的預設值優先
+  assert.match(src, /typeof l\.strength === "number" \? l\.strength : pick\.strength/);
+  assert.match(src, /typeof l\.strength === "number" \? l\.strength : MOSS_CHARREF\.strength/);
 });
