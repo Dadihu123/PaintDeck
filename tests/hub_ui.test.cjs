@@ -37,6 +37,8 @@ function harness({ items = [], apiError = null } = {}) {
   const context = vm.createContext({
     $, $$: () => [], el, api, toast() {}, fmtN: String, fmtBytes: (n) => `${n}B`, openModal() {}, makeDrop() {}, pickFile() {}, uploadFile() {},
     tipFor: (n) => n, peekFor: (n) => n,
+    // util.js 的站上連結（commit 8834660 加的）：測試樁要跟著，不然 link() 會 ReferenceError
+    siteAnchor: (url, title) => el("a", { class: "icon", href: url, title, target: "_blank", rel: "noopener" }, "↗"),
     store: { get: (_k, d) => d, set() {} }, app: { state: { settings: {} } }, models: {}, URLSearchParams, console, confirm: () => true, setTimeout, clearTimeout,
   });
   vm.runInContext(source + '\nglobalThis.subject = { card, search, cur: () => cur };', context, { filename: 'hub.js' });

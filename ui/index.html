@@ -96,7 +96,7 @@
       <span class="lbl" data-silk="ENGINE">模型</span>
       <div class="cart-slot"><div class="cart-well" id="modelWell"><span class="cart-reels" aria-hidden="true"><i></i><i></i></span><select id="model" aria-label="模型"></select></div></div>
       <div id="turboRow"><span class="sub">加速 LoRA（只有非 turbo 模型需要）</span><select id="turboLora"><option value="">不使用（30 步、品質優先）</option></select></div>
-      <label class="check" id="mossFastRow" hidden><input type="checkbox" id="mossFast"> MOSS 快速：自動掛加速 LoRA 0.35、步數改 10（一張約 16 秒，原本約 40 秒）</label>
+      <div class="row gap wrap" id="mossAccelRow" hidden><span class="sub inline">MOSS 加速</span><select id="mossAccel" aria-label="MOSS 加速檔"></select><span class="muted sm" id="mossAccelInfo"></span><span class="muted sm">4／8／10／16 步：選了自動掛對應 LoRA、步數（與 CFG）跟著改</span></div>
       <label class="check" id="mossDebandRow" hidden title="MOSS-Image SFT 在天空、漸層、霧、大片單色的地方容易出現直條色帶；勾了自動掛去色帶修正（把第 37～41 層換回 Base 的權重，強度 1.0）"><input type="checkbox" id="mossDeband"> MOSS 去色帶：天空、漸層不出直條紋（SFT 模型用）</label>
       <div id="mossTeRow" hidden title="MOSS 用來讀提示詞的語言模型。4B 是社群做的省記憶體版（Qwen3.5-4B＋轉接器），記憶體少的電腦用；同一個種子畫出來會跟 9B 有點不一樣"><span class="sub">MOSS 文字編碼器</span><select id="mossTe"><option value="9b">9B（原版，最準）</option><option value="4b">4B（省記憶體）</option></select></div>
       <label class="check" id="mossEditRow" hidden title="提示詞寫要怎麼改（例如「把外套改成紅色，其他不變」）。要掛 MOSS 編輯 LoRA：預設的 chinoll Moss-Image-Edit 會自動掛上，Civitai 的編輯 LoRA 也能用"><input type="checkbox" id="mossEdit"> 照指令改圖：輸入圖當參考，照提示詞改（MOSS 編輯 LoRA，重繪固定 1）</label>

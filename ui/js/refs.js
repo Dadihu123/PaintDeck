@@ -23,14 +23,22 @@ const TEMPLATES = [
 
 let refs = [], ctx = null, dragFrom = -1;
 export function isMultiFamily(family = ctx?.family?.()) {
-  return family === "qwen21" || family === "mmimage" || family === "custom" || !family;
+  return family === "qwen21" || family === "mmimage" || family === "moss" || family === "custom" || !family;
 }
 export function maxRefs(family = ctx?.family?.()) {
   if (family === "mmimage") return 16;
+  // MOSS：TextEncodeMOSSImageEdit 的 images 是 autogrow，但每張都要進文字／視覺編碼器，先限 4 張（含輸入圖）
+  if (family === "moss") return 4;
   if (family === "qwen21" || family === "custom" || !family) return MAX;
   return 1;
 }
-const tag = (i) => ctx?.family?.() === "mmimage" ? `<Picture ${i + 1}>` : `<image${i + 1}>`;
+// 參考圖在提示詞裡怎麼指：H3 用 <Picture N>、Qwen 用 <imageN>、MOSS 直接寫「第 N 張」（它沒有標記語法）
+const tag = (i) => {
+  const f = ctx?.family?.();
+  if (f === "mmimage") return `<Picture ${i + 1}>`;
+  if (f === "moss") return `第${i + 1}張`;
+  return `<image${i + 1}>`;
+};
 
 export function init(c) {
   ctx = c; // { prompt: textarea, save(), onChange() }
@@ -92,8 +100,8 @@ function pickMany() {
 function remapPrompt(map) {
   const t = ctx.prompt;
   let lost = false;
-  t.value = t.value.replace(/<(?:image|Picture )(\d+)>/g, (m, n) => {
-    const to = map[+n - 1];
+  t.value = t.value.replace(/<(?:image|Picture )(\d+)>|第(\d+)張/g, (m, a, b) => {
+    const to = map[+(a || b) - 1];
     if (to === undefined) return m;
     if (to === null) { lost = true; return "<image?>"; }
     return tag(to);

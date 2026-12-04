@@ -229,6 +229,20 @@ fn moss_edit_format(p: &Value) -> R<Option<String>> {
     Ok(Some(if chinoll { "Moss-Image-Edit" } else { "ai-toolkit" }.to_string()))
 }
 
+/// MOSS 編輯條件（2026-12-03）：正／負各一個 TextEncodeMOSSImageEdit。
+/// 節點的 `images` 是 autogrow（`image_0`…`image_N`，min=1），所以參考圖可以多張：
+/// 第 1 張放輸入圖，其餘照 `p.refs` 的順序接上去（呼叫端負責縮到目標尺寸）。
+/// `image_strength`：0＝忽略參考圖、1＝原樣、>1 強調（節點範圍 0–100）。
+fn moss_edit_cond(g: &mut Graph, fmt: &str, text: &str, refs: &[Ref], strength: f64) -> Ref {
+    let (clip, vae) = (g.clip(), g.vae());
+    let mut ins = json!({"clip": clip, "prompt": text, "vae": vae, "edit_format": fmt,
+                         "image_strength": strength.clamp(0.0, 100.0)});
+    for (i, r) in refs.iter().enumerate() {
+        ins[format!("images.image_{i}")] = r.clone();
+    }
+    g.add("TextEncodeMOSSImageEdit", ins)
+}
+
 /// Python: `p.get(k) or default`
 fn or_f(p: &Value, k: &str, default: f64) -> f64 {
     if truthy(p.get(k)) {
@@ -1444,9 +1458,19 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
             let lay = if g.moss() && edit.is_none() { Layout::from_params(p, &prompt, &mut rng) } else { None };
             let (pos, neg, lat);
             if let Some(fmt) = &edit {
-                let (clip, vae) = (g.clip(), g.vae());
-                pos = g.add("TextEncodeMOSSImageEdit", json!({"clip": clip, "prompt": prompt, "vae": vae, "edit_format": fmt, "images.image_0": src, "image_strength": 1.0}));
-                neg = g.add("TextEncodeMOSSImageEdit", json!({"clip": clip, "prompt": negative, "vae": vae, "edit_format": fmt, "images.image_0": src, "image_strength": 1.0}));
+                // 多參考（2026-12-03）：images 是 autogrow，第 1 張＝輸入圖，其餘照 p.refs 的順序接（最多 4 張）
+                let mut rfs = vec![src.clone()];
+                for r in p["refs"].as_array().into_iter().flatten().filter(|r| truthy(r.get("image"))).take(3) {
+                    let name = r["image"].as_str().unwrap_or("");
+                    if name.is_empty() || init.as_str() == Some(name) {
+                        continue;
+                    }
+                    let li = g.add("LoadImage", json!({"image": name}));
+                    rfs.push(g.scale(&li, w0, h0, "center", "lanczos"));
+                }
+                let st = f(p.get("image_strength"), 1.0);
+                pos = moss_edit_cond(&mut g, fmt, &prompt, &rfs, st);
+                neg = moss_edit_cond(&mut g, fmt, &negative, &rfs, st);
                 lat = g.empty_latent(w0, h0);
             } else if q {
                 let (a, b, e) = g.qtext(&prompt, &negative, std::slice::from_ref(&src));
@@ -2424,6 +2448,42 @@ mod tests {
         assert!(n.values().any(|v| v["class_type"] == "TextEncodeMOSSImageEdit" && v["inputs"]["edit_format"] == "Moss-Image-Edit"));
         p["moss_edit"] = json!("nope");
         assert!(build(&p, &dir, 0).is_err());
+        let _ = std::fs::remove_file(img);
+    }
+
+    #[test]
+    fn moss_edit_multi_reference() {
+        // TextEncodeMOSSImageEdit 的 images 是 autogrow：輸入圖＋p.refs 最多 4 張都要接上，image_strength 可調
+        let dir = std::env::temp_dir();
+        let img = dir.join("aw_test_moss_mref.png");
+        image::RgbImage::new(768, 1024).save(&img).unwrap();
+        let mut p = json!({"mode": "img2img", "family": "moss", "model": "m.safetensors", "prompt": "x", "negative": "",
+                           "seed": 1, "steps": 8, "cfg": 1, "sampler": "euler", "scheduler": "simple",
+                           "init_image": "aw_test_moss_mref.png", "size_mode": "auto", "moss_edit": "ai-toolkit",
+                           "image_strength": 0.7,
+                           "refs": [{"image": "aw_test_moss_mref.png"}, {"image": "r1.png"}, {"image": "r2.png"}]});
+        let (n, _) = build(&p, &dir, 0).unwrap();
+        let enc: Vec<Value> = n.values().filter(|v| v["class_type"] == "TextEncodeMOSSImageEdit").cloned().collect();
+        assert_eq!(enc.len(), 2, "正、負各一個");
+        for e in &enc {
+            assert!(e["inputs"]["images.image_0"].is_array(), "第 1 張＝輸入圖");
+            assert!(e["inputs"]["images.image_1"].is_array(), "第 2 張參考圖要接上");
+            assert!(e["inputs"]["images.image_2"].is_array(), "第 3 張參考圖要接上");
+            assert!(e["inputs"]["images.image_3"].is_null(), "上限 4 張（含輸入圖）");
+            assert_eq!(e["inputs"]["image_strength"], json!(0.7));
+        }
+        // 沒有 refs、也沒有 image_strength：跟舊行為完全一樣（只有 image_0、強度 1.0）
+        p["refs"] = json!([]);
+        p.as_object_mut().unwrap().remove("image_strength");
+        let (n, _) = build(&p, &dir, 0).unwrap();
+        let e = n.values().find(|v| v["class_type"] == "TextEncodeMOSSImageEdit").unwrap();
+        assert!(e["inputs"]["images.image_1"].is_null());
+        assert_eq!(e["inputs"]["image_strength"], json!(1.0));
+        // 重複的參考圖（跟輸入圖同一張）不要接第二次
+        p["refs"] = json!([{"image": "aw_test_moss_mref.png"}]);
+        let (n, _) = build(&p, &dir, 0).unwrap();
+        let e = n.values().find(|v| v["class_type"] == "TextEncodeMOSSImageEdit").unwrap();
+        assert!(e["inputs"]["images.image_1"].is_null(), "同一張不要重複接");
         let _ = std::fs::remove_file(img);
     }
 

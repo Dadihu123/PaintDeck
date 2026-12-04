@@ -1,0 +1,48 @@
+// MOSS 加速分檔（2026-12-03）：四檔加速 LoRA 的比對規則要能認出真實檔名，而且不能互相誤判。
+// 這裡直接從 gen.js 原始碼抽出 MOSS_ACCEL 的 id／re，拿真實檔名比對（不執行整個 gen.js，不需要 DOM）。
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const src = fs.readFileSync(path.join(__dirname, '../ui/js/gen.js'), 'utf8');
+
+function table() {
+  const block = src.slice(src.indexOf('const MOSS_ACCEL = ['), src.indexOf('].map((a) => listed('));
+  const out = [];
+  for (const m of block.matchAll(/\{ id: "([^"]+)",[\s\S]*?re: \/(.+?)\/i \}/g)) {
+    out.push({ id: m[1], re: new RegExp(m[2], 'i') });
+  }
+  return out;
+}
+
+test('四檔加速都在，步數對得上', () => {
+  const t = table();
+  assert.deepEqual(t.map((x) => x.id), ['4', '8', '10', '16']);
+  for (const [id, steps] of [['4', '4'], ['8', '8'], ['10', '10'], ['16', '16']]) {
+    const seg = src.slice(src.indexOf(`id: "${id}"`), src.indexOf(`id: "${id}"`) + 200);
+    assert.match(seg, new RegExp(`steps: ${steps}\\b`), `${id} 步`);
+  }
+});
+
+test('真實檔名各自命中正確的一檔，不會互相誤判', () => {
+  const t = table();
+  const hit = (name) => t.filter((x) => x.re.test(name)).map((x) => x.id);
+  assert.deepEqual(hit('moss_image_sft_4step_v2.0.safetensors'), ['4']);
+  assert.deepEqual(hit('lodestones-8-steps-dmd2-lora.safetensors'), ['8']);
+  assert.deepEqual(hit('moss_speed_dmd_lodestones.safetensors'), ['10']);
+  assert.deepEqual(hit('MOSS-Image-16step-cfg1-BF16.safetensors'), ['16']);
+  // 帶子資料夾的完整名稱也要認得
+  assert.deepEqual(hit('moss\\Excellent-Loras\\加速LoRA\\moss_image_sft_4step_v2.0.safetensors'), ['4']);
+  assert.deepEqual(hit('moss\\Excellent-Loras\\加速LoRA\\MOSS-Image-16step-cfg1-BF16.safetensors'), ['16']);
+  // 不是加速 LoRA 的不要被誤認
+  assert.deepEqual(hit('moss\\moss_edit_chinoll.safetensors'), []);
+  assert.deepEqual(hit('moss\\Excellent-Loras\\真漫转换\\Moss_SFT_Edit_A2R_v1_000006000.safetensors'), []);
+});
+
+test('MOSS 多參考：上限 4、提示詞用「第N張」', () => {
+  const refs = fs.readFileSync(path.join(__dirname, '../ui/js/refs.js'), 'utf8');
+  assert.match(refs, /family === "moss"\) return 4;/);
+  assert.match(refs, /if \(f === "moss"\) return `第\$\{i \+ 1\}張`;/);
+  assert.match(refs, /第\(\\d\+\)張/g);
+});

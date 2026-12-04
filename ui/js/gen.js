@@ -259,7 +259,7 @@ export function init() {
   F("comfyUpdatedGo").onclick = restartForUpdate;
   F("dirsPendingHide").onclick = () => { store.set("dirsPendingHide", dirsPendingSig(app.state?.models?.dirs_pending)); F("dirsPending").hidden = true; };
   F("turboLora").onchange = () => { modelDefaults(); save(); };
-  F("mossFast").onchange = (e) => setMossFast(e.target.checked);
+  F("mossAccel").onchange = (e) => setMossAccel(e.target.value);
   F("mossDeband").onchange = (e) => setMossDeband(e.target.checked);
   F("mossEdit").onchange = (e) => setMossEdit(e.target.checked);
   F("ipMethod").onchange = () => { F("denoise").value = F("ipMethod").value === "lllite" ? 1 : 0.75; F("denoiseOut").textContent = F("denoise").value; save(); };
@@ -597,11 +597,23 @@ const sdxlSub = () => app.state?.models?.unet_sub?.[F("model").value] || "";
 // Krea 2：Turbo 是 CFG 1，官方範本的負面＝把正面歸零（graphs.rs neg_text），負面詞不會用到；預設留空
 const defaultNeg = () => (fam() === "qwen21" ? (isQwenAnime() ? QWEN_ANIME_NEG : QWEN_NEG) : fam() === "moss" ? MOSS_NEG : fam() === "sdxl" ? SDXL_NEG : fam() === "custom" || fam() === "krea2" ? "" : (app.state?.settings?.negative || ""));
 
-// MOSS 快速：lodestones 的 8 步 DMD 加速 LoRA 掛 0.35、步數 10（2026-10-17 實測 3070：25 步約 40 秒 → 約 16 秒，構圖畫風接近）
-// 勾選狀態不另外存：清單裡有啟用這顆 LoRA 就算開著（手動移除它，勾勾也會跟著取消）
-const MOSS_FAST = listed({ re: /(^|[\\/])moss_speed_dmd[^\\/]*\.safetensors$/i, rel: "loras/moss/moss_speed_dmd_lodestones.safetensors", strength: 0.35, steps: 10, normal: 25 });
-const fastLora = () => (app.state?.models?.loras || []).find((x) => MOSS_FAST.is(x.name));
-const fastOn = () => S.loras.some((l) => l.enabled && MOSS_FAST.is(l.name));
+// MOSS 加速分檔（2026-12-03）：本機有四檔加速 LoRA，步數與 CFG 跟著檔走，選了自動掛／換掉。
+// 狀態不另外存：清單裡有啟用哪一檔就是哪一檔（手動移除 LoRA，下拉也會跟著回到「關」）。
+// 4 步檔對編輯類 LoRA（A2R、換人）幾乎一定崩，選那類任務時提示改用 8 步以上。
+const MOSS_ACCEL = [
+  { id: "4", label: "4 步（最快，細節最少）", steps: 4, cfg: 1, strength: 1.0,
+    rel: "loras/moss/Excellent-Loras/加速LoRA/moss_image_sft_4step_v2.0.safetensors", re: /moss_image_sft_4step|4step[^\\/]*v2/i },
+  { id: "8", label: "8 步 DMD2", steps: 8, cfg: 1, strength: 1.0,
+    rel: "loras/moss/Excellent-Loras/加速LoRA/lodestones-8-steps-dmd2-lora.safetensors", re: /lodestones.?8|8.?steps?.?dmd2/i },
+  { id: "10", label: "10 步 DMD（原本那顆）", steps: 10, cfg: null, strength: 0.35,
+    rel: "loras/moss/moss_speed_dmd_lodestones.safetensors", re: /moss_speed_dmd/i },
+  { id: "16", label: "16 步（畫質最好）", steps: 16, cfg: 1, strength: 1.0,
+    rel: "loras/moss/Excellent-Loras/加速LoRA/MOSS-Image-16step-cfg1-BF16.safetensors", re: /16step/i },
+].map((a) => listed({ ...a, normal: 25 }));
+const MOSS_STEPS_NORMAL = 25;
+const accelOf = (name) => MOSS_ACCEL.find((a) => a.is(name));
+const accelCur = () => MOSS_ACCEL.find((a) => S.loras.some((l) => l.enabled && a.is(l.name)));
+const accelOn = () => !!accelCur();
 
 // MOSS 4B 文字編碼器（2026-10-31）：Qwen3.5-4B＋投影轉接器，graphs.rs MOSS_TE_4B／MOSS_4B_ADAPTER。不在 LoRA 清單裡，問後端有沒有
 const MOSS_4B = [["text_encoders/Qwen3.5-4B_int8_convrot.safetensors", " MOSS 4B 文字編碼器", "4.8 GB"],
@@ -660,25 +672,40 @@ function setMossDeband(on) {
   save();
 }
 
-function setMossFast(on) {
-  if (on) {
-    const l = fastLora();
-    if (!l) {
-      F("mossFast").checked = false;
-      return fetchListed(MOSS_FAST.rel, " MOSS 加速 LoRA", "1.1 GB", () => { F("mossFast").checked = true; setMossFast(true); });
-    }
-    const have = S.loras.find((x) => x.name === l.name);
-    if (have) Object.assign(have, { enabled: true, strength: MOSS_FAST.strength });
-    else S.loras.push({ name: l.name, strength: MOSS_FAST.strength, enabled: true, title: l.title, min: l.min, max: l.max, slider: l.slider });
-    S.fastPrevSteps = +F("steps").value;
-    F("steps").value = MOSS_FAST.steps;
-  } else {
-    S.loras = S.loras.filter((x) => !MOSS_FAST.is(x.name));
-    F("steps").value = S.fastPrevSteps && S.fastPrevSteps !== MOSS_FAST.steps ? S.fastPrevSteps : MOSS_FAST.normal;
+// 選一檔加速（""＝關）：先清掉其他檔，再掛這一檔並改步數／CFG
+function setMossAccel(id) {
+  const pick = MOSS_ACCEL.find((a) => a.id === id) || null;
+  const before = accelCur();
+  S.loras = S.loras.filter((x) => !accelOf(x.name));
+  if (!pick) {
+    F("steps").value = S.fastPrevSteps && S.fastPrevSteps !== (before ? before.steps : 0) ? S.fastPrevSteps : MOSS_STEPS_NORMAL;
+    renderLoras(); syncAccel(); modelHint(); save();
+    return;
   }
-  renderLoras();
-  modelHint();
-  save();
+  const l = (app.state?.models?.loras || []).find((x) => pick.is(x.name));
+  if (!l) {
+    // 這一檔沒裝：選單退回原本那檔，並問要不要下載
+    F("mossAccel").value = before ? before.id : "";
+    return fetchListed(pick.rel, ` MOSS「${pick.label}」加速 LoRA`, "?", () => setMossAccel(pick.id));
+  }
+  if (!S.fastPrevSteps) S.fastPrevSteps = +F("steps").value || MOSS_STEPS_NORMAL;
+  S.loras.push({ name: l.name, strength: pick.strength, enabled: true, title: l.title, min: l.min, max: l.max, slider: l.slider });
+  F("steps").value = pick.steps;
+  if (pick.cfg) F("cfg").value = pick.cfg;
+  renderLoras(); syncAccel(); modelHint(); familyUI(); save();
+}
+
+// 下拉與狀態同步（只列這台有裝的檔；目前選的那一檔即使沒裝也留著，看得到在等什麼）
+function syncAccel() {
+  const sel = F("mossAccel");
+  if (!sel) return;
+  const have = (a) => (app.state?.models?.loras || []).some((x) => a.is(x.name));
+  const cur = accelCur();
+  const want = MOSS_ACCEL.filter((a) => have(a) || a === cur);
+  sel.replaceChildren(el("option", { value: "" }, "關"), ...want.map((a) => el("option", { value: a.id }, a.label + (have(a) ? "" : "（未安裝）"))));
+  sel.value = cur ? cur.id : "";
+  const info = F("mossAccelInfo");
+  if (info) info.textContent = cur ? `已掛 ${cur.steps} 步${cur.cfg ? `、CFG ${cur.cfg}` : ""}` : "";
 }
 
 // 換模型：負面詞若還是某個模型的預設值，就換成新模型的預設（自己改過的不動）；換家族時圖生圖重繪幅度也換成建議值
@@ -772,11 +799,16 @@ function pick(id, v) { if ([...F(id).options].some((o) => o.value === v)) F(id).
 
 function modelDefaults() {
   // 加速 LoRA 只給 MOSS 用，換到別的模型就拿掉
-  if (fam() !== "moss" && S.loras.some((l) => MOSS_FAST.is(l.name) || MOSS_DEBAND.is(l.name))) {
-    S.loras = S.loras.filter((x) => !MOSS_FAST.is(x.name) && !MOSS_DEBAND.is(x.name));
+  if (fam() !== "moss" && S.loras.some((l) => accelOf(l.name) || MOSS_DEBAND.is(l.name))) {
+    S.loras = S.loras.filter((x) => !accelOf(x.name) && !MOSS_DEBAND.is(x.name));
     renderLoras();
   }
-  if (fam() === "moss") { F("steps").value = fastOn() ? MOSS_FAST.steps : MOSS_FAST.normal; F("cfg").value = 3; pick("sampler", "euler"); pick("scheduler", "sgm_uniform"); }
+  if (fam() === "moss") {
+    const a = accelCur();
+    F("steps").value = a ? a.steps : MOSS_STEPS_NORMAL;
+    F("cfg").value = a?.cfg || 3;
+    pick("sampler", "euler"); pick("scheduler", a ? "simple" : "sgm_uniform");
+  }
   // 切過 MOSS（sgm_uniform）、SDXL（euler_ancestral）再切回來，取樣器和排程也要回家族預設（對照 api_agent_tools.rs 的 family_defaults；PR #2，SuperBird007）
   else if (fam() === "qwen21") { F("steps").value = isOfficialTurbo() ? 8 : isTurboModel() ? 6 : 25; F("cfg").value = isOfficialTurbo() || isTurboModel() ? 1 : 3; pick("sampler", "euler"); pick("scheduler", "simple"); }
   // Krea 2 Turbo：ComfyUI 內建範本 8 步、CFG 1、euler＋simple。Raw（沒蒸餾）沒有官方建議值：先給一般 DiT 的 30 步、CFG 4
@@ -815,8 +847,8 @@ function modelHint() {
     ? "官方 Qwen 2.1 Turbo 固定用官方的 8 步排程，步數和排程改了不會生效；取樣器、CFG 仍然有作用。"
     : "Qwen 2.1 Turbo 固定用作者的 6 步排程（依尺寸自動計算），步數和排程改了不會生效；取樣器、CFG 仍然有作用。";
   else if (wfLock) F("samplerLock").textContent = "工作流的步數、CFG、取樣器、排程照工作流本身，在上面的「工作流參數」改；勾「用生成頁的步數、CFG、取樣器」才會用這裡的。";
-  F("mossFastRow").hidden = fam() !== "moss";
-  F("mossFast").checked = fastOn();
+  F("mossAccelRow").hidden = fam() !== "moss";
+  if (fam() === "moss") syncAccel();
   F("mossDebandRow").hidden = fam() !== "moss" || !/sft/i.test(F("model").value || "");
   F("mossDeband").checked = debandOn();
   F("mossTeRow").hidden = fam() !== "moss";
@@ -826,7 +858,7 @@ function modelHint() {
       "步數、CFG、取樣器等其他欄位在下面的「工作流參數」改。要指定放哪裡，可以在節點標題或文字裡寫 {{prompt}}、{{negative}}、{{image}}、{{mask}}、{{model}}、{{sampler}} 這些標記（說明在設定 → 模型與工作流）。" +
       (wfFam() ? `模型家族：${famLabel(wfFam())}，LoRA 只會接同家族的。` : "看不出這組工作流的模型家族，LoRA 都會接上去。")
     : fam() === "moss"
-    ? (fastOn()
+    ? (accelOn()
       ? "MOSS 快速開著：加速 LoRA 0.35＋10 步（CFG 3、euler＋sgm_uniform 照舊），3070 一張約 16 秒。構圖畫風跟 25 步接近，衣服花紋、小配件等細節會換樣子；要最細的那張就取消快速、用 25 步。"
       : "MOSS-Image：25 步、CFG 3、euler＋sgm_uniform（官方 50 步；實測 25 步看不出差別、快一倍。負面提示詞有效）。3070 一張 1024 約 40 秒。") +
       "擅長排版和畫字（中英文都行），提示詞用完整句子描述；要畫的字放在引號裡。不支援 Anima 的 LoRA、構圖控制。"
@@ -982,7 +1014,7 @@ function familyUI() {
   F("mmOptions").hidden = !mm;
   F("mmCanvas").hidden = !mm || (S.mode === "img2img" && F("autoSize").checked);
   if (S.mode === "img2img") F("autoSizeRow").lastChild.textContent = mm ? " 跟主圖一樣比例（自動上限約 1.5MP）" : " " + SIZE_AUTO_TEXT.img2img;
-  F("refTagHint").textContent = mm ? "<Picture 1>" : "<image1>";
+  F("refTagHint").textContent = mm ? "<Picture 1>" : fam() === "moss" ? "第2張" : "<image1>";
   F("refPixels").hidden = mm || !multi;
   F("refPixels").previousElementSibling.hidden = mm || !multi;
   const rme = F("refMultiExtra");
@@ -1227,7 +1259,7 @@ function renderLoras() {
   const ot = isOfficialTurbo();
   if (S.officialTurbo !== undefined && ot !== S.officialTurbo) { S.officialTurbo = ot; modelDefaults(); }
   S.officialTurbo = ot;
-  F("mossFast").checked = fastOn();
+  if (fam() === "moss") syncAccel();
   F("mossDeband").checked = debandOn();
   const box = F("loraStack");
   box.innerHTML = "";

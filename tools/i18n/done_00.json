@@ -111,5 +111,14 @@
  "生成後自動修臉": "Auto face fix after generation",
  "生成後自動偵測臉，把最大的幾張裁出來放大重畫再貼回；只影響臉，其他區域不動（MiniMax H3 Image 不支援）": "Detects faces after generation, crops the largest ones, redraws them enlarged and pastes them back. Only the faces change. Not supported on MiniMax H3 Image.",
  "只修畫面裡最大的那幾張": "Only the largest faces in the frame",
- "重畫幅度": "Redraw strength"
+ "重畫幅度": "Redraw strength",
+ "MOSS 加速": "MOSS speed",
+ "4 步（最快，細節最少）": "4 steps (fastest, least detail)",
+ "8 步 DMD2": "8 steps DMD2",
+ "10 步 DMD（原本那顆）": "10 steps DMD (the original one)",
+ "16 步（畫質最好）": "16 steps (best quality)",
+ "（未安裝）": " (not installed)",
+ "4／8／10／16 步：選了自動掛對應 LoRA、步數（與 CFG）跟著改": "4/8/10/16 steps: picks the matching LoRA and updates steps (and CFG)",
+ "已掛 {0} 步{1}": "Running {0} steps{1}",
+ "、CFG {0}": " · CFG {0}"
 }
