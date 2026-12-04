@@ -495,8 +495,10 @@ fn ignored_notes(p: &Map<String, Value>, fam: &str, mode: &str) -> Vec<String> {
     // 收集到的深度工作流只配風格 LoRA（KOOK、MysticXXX），沒有任何一條把控制跟編輯 LoRA 疊在一起
     let moss_ctl_on = ctl("moss_control") || pose;
     if fam == families::MOSS && moss_ctl_on {
-        let bad: Vec<String> = p["loras"]
-            .as_array()
+        // p 是 &Map：不能用 p["loras"] 索引（缺 key 會 panic），要走 get
+        let bad: Vec<String> = p
+            .get("loras")
+            .and_then(|v| v.as_array())
             .into_iter()
             .flatten()
             .filter(|l| l["enabled"] != false)
@@ -1129,6 +1131,13 @@ mod missing_tests {
         assert!(notes(ctl.clone(), "anima", "inpaint")[0].contains("構圖控制"));
         assert!(notes(json!({"control": [{"enabled": false, "image": "a.png"}, {"enabled": true, "image": ""}]}), "moss", "txt2img").is_empty(), "沒開、沒放圖的不算");
         assert!(notes(json!({"control": [{"enabled": true, "image": "a.png"}]}), "moss", "txt2img")[0].contains("構圖控制"));
+        // 深度控制配編輯類 LoRA 要講（p 是 &Map，這裡也順便驗沒有 loras 時不會 panic）
+        let ctl_a2r = json!({"moss_control": {"enabled": true, "image": "a.png"},
+                             "loras": [{"name": "moss/NO1.anime2real.safetensors", "strength": 1.0, "enabled": true}]});
+        assert!(notes(ctl_a2r, "moss", "txt2img")[0].contains("編輯類"));
+        let ctl_style = json!({"moss_control": {"enabled": true, "image": "a.png"},
+                               "loras": [{"name": "moss/KOOK-MOSS-SFT-風格.safetensors", "strength": 1.0, "enabled": true}]});
+        assert!(notes(ctl_style, "moss", "txt2img").is_empty(), "風格 LoRA 可以配控制");
         let pose = json!({"pose_control": {"depth": "d.png"}});
         assert!(notes(pose.clone(), "qwen21", "multiref").is_empty());
         assert!(notes(pose.clone(), "moss", "txt2img").is_empty());
