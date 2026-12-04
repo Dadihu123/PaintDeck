@@ -2498,7 +2498,7 @@ mod tests {
     fn moss_img2img_pose_uses_control() {
         // 衣姿的 3D 人偶（pose_control.depth ＋ adapter）：圖生圖也要接 MOSSImageControl
         let dir = play_dir("moss_pose_i2i", 768, 1024, &[]);
-        let mut p = json!({"mode": "img2img", "family": "moss", "model": "m.safetensors", "prompt": "x", "negative": "",
+        let p = json!({"mode": "img2img", "family": "moss", "model": "m.safetensors", "prompt": "x", "negative": "",
                            "seed": 1, "steps": 25, "cfg": 3, "sampler": "euler", "scheduler": "sgm_uniform",
                            "init_image": "in.png", "denoise": 0.6,
                            "pose_control": {"depth": "d.png", "adapter": "moss/moss-color-depth-control.safetensors",

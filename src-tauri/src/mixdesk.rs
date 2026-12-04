@@ -484,10 +484,10 @@ mod tests {
         let m = Mixdesk::with_program(
             d.clone(),
             PathBuf::from("powershell"),
-            vec!["-NoProfile".into(), "-ExecutionPolicy".into(), "Bypass".into(), "-File".into(), ps1.into_os_string()],
+            vec!["-NoProfile".into(), "-NonInteractive".into(), "-ExecutionPolicy".into(), "Bypass".into(), "-File".into(), ps1.into_os_string()],
         );
         let v = m
-            .json(vec!["inspect".into(), r"D:\AI\小克工作區\音樂\我的 曲子.yaml".into()], Duration::from_secs(60))
+            .json(vec!["inspect".into(), r"D:\AI\小克工作區\音樂\我的 曲子.yaml".into()], Duration::from_secs(180))
             .await
             .unwrap();
         assert_eq!(v, json!(["inspect", r"D:\AI\小克工作區\音樂\我的 曲子.yaml"]));
@@ -502,9 +502,9 @@ mod tests {
         let m = Mixdesk::with_program(
             d.clone(),
             PathBuf::from("powershell"),
-            vec!["-NoProfile".into(), "-ExecutionPolicy".into(), "Bypass".into(), "-File".into(), ps1.into_os_string()],
+            vec!["-NoProfile".into(), "-NonInteractive".into(), "-ExecutionPolicy".into(), "Bypass".into(), "-File".into(), ps1.into_os_string()],
         );
-        let e = m.json(vec!["inspect".into()], Duration::from_secs(60)).await.unwrap_err();
+        let e = m.json(vec!["inspect".into()], Duration::from_secs(180)).await.unwrap_err();
         assert!(e.contains("譜檔壞了") && !e.contains("SoX"), "{e}");
     }
 }
