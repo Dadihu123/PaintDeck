@@ -126,5 +126,6 @@
  "漫轉真 A2R（6000 步）": "Anime→real A2R (6000 steps)",
  "NO1 anime2real（無觸發詞）": "NO1 anime2real (no trigger words)",
  "選了會自動掛 LoRA、打開「照指令改圖」、把觸發詞補進提示詞": "Picks the LoRA, turns on instruction edit and adds the trigger words",
- "4 步加速配編輯 LoRA 很容易崩，建議把「MOSS 加速」改成 8 步以上": "4-step speed LoRA often breaks edit LoRAs. Set MOSS speed to 8 steps or more."
+ "4 步加速配編輯 LoRA 很容易崩，建議把「MOSS 加速」改成 8 步以上": "4-step speed LoRA often breaks edit LoRAs. Set MOSS speed to 8 steps or more.",
+ "文生圖：照參考圖的姿勢和構圖從頭畫；圖生圖：以輸入圖為底，用同一套深度／色塊微調。照片類結束點用 1，3D 人偶這種合成圖用 0.5 比較不會畫成人偶": "Text to image: builds the pose and layout from the reference. Image to image: keeps your input and nudges layout with the same depth/color maps. Use end 1 for photos, 0.5 for 3D mannequins so it does not paint a mannequin."
 }

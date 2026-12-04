@@ -78,3 +78,12 @@ test('漫改真人接線：下拉、自動開「照指令改圖」、取消時�
   assert.match(html, /id="mossA2RRow"/);
   assert.match(html, /id="mossA2R"/);
 });
+
+test('MOSS 姿勢控制放開到圖生圖（前端入口＋後端校驗＋圖結構）', () => {
+  assert.match(src, /const mossCtl = fam\(\) === "moss" && \(S\.mode === "txt2img" \|\| S\.mode === "img2img"\)/);
+  const api = fs.readFileSync(path.join(__dirname, '../src-tauri/src/server/api_gen.rs'), 'utf8');
+  assert.match(api, /families::MOSS => mode == "txt2img" \|\| \(mode == "img2img" && moss_adapter\)/);
+  assert.match(api, /let moss_adapter = p/);
+  const g = fs.readFileSync(path.join(__dirname, '../src-tauri/src/graphs.rs'), 'utf8');
+  assert.match(g, /if g\.moss\(\) && moss_control_adapter\(p\)\.is_some\(\) \{/);
+});

@@ -1456,7 +1456,7 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
             // 照指令改圖從空白畫，參考圖只走條件：重繪固定 1
             let denoise = if edit.is_some() { 1.0 } else { f(p.get("denoise"), if q { 1.0 } else { 0.6 }) };
             let lay = if g.moss() && edit.is_none() { Layout::from_params(p, &prompt, &mut rng) } else { None };
-            let (pos, neg, lat);
+            let (mut pos, mut neg, lat);
             if let Some(fmt) = &edit {
                 // 多參考（2026-12-03）：images 是 autogrow，第 1 張＝輸入圖，其餘照 p.refs 的順序接（最多 4 張）
                 let mut rfs = vec![src.clone()];
@@ -1486,6 +1486,13 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
                 pos = g.text(&lay.as_ref().map_or_else(|| prompt.clone(), |l| l.prompt(w0, h0)));
                 neg = g.neg_text(&pos, &negative, f(p.get("cfg"), 0.0));
                 lat = g.encode(&src, w0, h0);
+            }
+            // MOSS 姿勢／構圖控制（2026-12-03）：原本只接文生圖，圖生圖也接上。
+            // 走 MOSSImageControl（深度圖＋色塊圖），所以要有控制轉接器；沒有轉接器就不接（不然有節點、沒效果）。
+            if g.moss() && moss_control_adapter(p).is_some() {
+                let (a, b) = moss_control(&mut g, p, pos, neg, w0, h0);
+                pos = a;
+                neg = b;
             }
             let smp = sample(
                 &mut g,
@@ -2485,6 +2492,36 @@ mod tests {
         let e = n.values().find(|v| v["class_type"] == "TextEncodeMOSSImageEdit").unwrap();
         assert!(e["inputs"]["images.image_1"].is_null(), "同一張不要重複接");
         let _ = std::fs::remove_file(img);
+    }
+
+    #[test]
+    fn moss_img2img_pose_uses_control() {
+        // 衣姿的 3D 人偶（pose_control.depth ＋ adapter）：圖生圖也要接 MOSSImageControl
+        let dir = play_dir("moss_pose_i2i", 768, 1024, &[]);
+        let mut p = json!({"mode": "img2img", "family": "moss", "model": "m.safetensors", "prompt": "x", "negative": "",
+                           "seed": 1, "steps": 25, "cfg": 3, "sampler": "euler", "scheduler": "sgm_uniform",
+                           "init_image": "in.png", "denoise": 0.6,
+                           "pose_control": {"depth": "d.png", "adapter": "moss/moss-color-depth-control.safetensors",
+                                            "strength": 1.0, "end": 0.5}});
+        let (n, _) = build(&p, &dir, 0).unwrap();
+        let mc = by_class(&n, "MOSSImageControl");
+        assert_eq!(mc.len(), 1, "圖生圖要接控制節點");
+        assert_eq!(mc[0]["inputs"]["end_percent"], json!(0.5));
+        assert!(by_class(&n, "LoraLoaderModelOnly").iter().any(|l| l["inputs"]["lora_name"] == "moss/moss-color-depth-control.safetensors"));
+        // 跟「漫改真人」疊：控制要包在編輯編碼外面（正面是 TextEncodeMOSSImageEdit 的輸出）
+        let mut e = p.clone();
+        e["moss_edit"] = json!("ai-toolkit");
+        e["loras"] = json!([{"name": "moss/NO1.anime2real.safetensors", "strength": 0.8, "enabled": true}]);
+        let (n, _) = build(&e, &dir, 0).unwrap();
+        let mc = by_class(&n, "MOSSImageControl");
+        assert_eq!(mc.len(), 1);
+        let pos_id = mc[0]["inputs"]["positive"][0].as_str().unwrap().to_string();
+        assert_eq!(n[&pos_id]["class_type"], "TextEncodeMOSSImageEdit", "控制包在編輯條件外面");
+        // 沒有轉接器：不接控制（不然有節點卻沒有控制 LoRA）
+        let mut q = p.clone();
+        q["pose_control"] = json!({"depth": "d.png"});
+        let (n, _) = build(&q, &dir, 0).unwrap();
+        assert!(by_class(&n, "MOSSImageControl").is_empty());
     }
 
     #[test]

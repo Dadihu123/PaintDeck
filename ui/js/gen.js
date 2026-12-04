@@ -1085,7 +1085,8 @@ function familyUI() {
   if (F("refSwitchMm")) F("refSwitchMm").hidden = !familyModel("mmimage");
   F("layBox").hidden = !layOn();
   // MOSS：文生圖用色彩／深度控制（另一套欄位，graphs.rs moss_control）
-  const mossCtl = fam() === "moss" && S.mode === "txt2img";
+  // MOSS 的色彩／深度控制：文生圖照參考圖從頭畫；圖生圖以輸入圖為底、用同一套深度／色塊微調構圖
+  const mossCtl = fam() === "moss" && (S.mode === "txt2img" || S.mode === "img2img");
   F("controlBox").hidden = !mossCtl && (noLllite || !(S.mode === "txt2img" || S.mode === "img2img"));
   for (const id of ["ctrlTypeWrap", "ctrlPreWrap", "ctrlInvertRow"]) F(id).hidden = mossCtl;
   F("ctrlMossRow").hidden = !mossCtl;

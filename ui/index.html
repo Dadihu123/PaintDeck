@@ -427,7 +427,7 @@
         <!-- MOSS（2026-10-31）：ComfyUI 0.43 內建的色彩／深度控制，同一張參考圖自動算深度圖、轉成色塊圖（gen.js collectParams → moss_control） -->
         <div id="ctrlMossRow" hidden><label class="check inline"><input type="checkbox" id="ctrlMossDepth" checked> 照深度（姿勢、前後位置）</label>
           <label class="check inline"><input type="checkbox" id="ctrlMossColor" checked> 照色塊（每個東西放哪裡）</label>
-          <div class="muted sm">MOSS 照參考圖的姿勢和構圖從頭畫，內容照提示詞。照片類參考圖結束點用 1；3D 人偶這種合成圖用 0.5 比較不會畫成人偶</div></div>
+          <div class="muted sm">文生圖：照參考圖的姿勢和構圖從頭畫；圖生圖：以輸入圖為底，用同一套深度／色塊微調。照片類結束點用 1，3D 人偶這種合成圖用 0.5 比較不會畫成人偶</div></div>
         <div class="drop small" id="ctrlDrop"><img id="ctrlImg" alt=""><div class="drop-hint">控制圖：拖曳或<button class="link" id="ctrlPick" type="button">選擇檔案</button>、<button class="link" id="ctrlSketch" type="button">自己畫草圖</button>（留空＝用輸入圖）</div></div>
       </details>
       <details class="fold sw" id="detailBox">

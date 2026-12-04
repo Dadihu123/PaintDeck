@@ -4317,6 +4317,7 @@
  "文生圖版": "Text to Image version",
  "文生圖版（Qwen 2.1／MOSS）": "Text-to-image version (Qwen 2.1 / MOSS)",
  "文生圖版：把一句想法擴寫成 Qwen 官方建議的完整英文描述（約 20 句）": "Text to Image version: expands one idea into the full English description recommended by Qwen (about 20 sentences)",
+ "文生圖：照參考圖的姿勢和構圖從頭畫；圖生圖：以輸入圖為底，用同一套深度／色塊微調。照片類結束點用 1，3D 人偶這種合成圖用 0.5 比較不會畫成人偶": "Text to image: builds the pose and layout from the reference. Image to image: keeps your input and nudges layout with the same depth/color maps. Use end 1 for photos, 0.5 for 3D mannequins so it does not paint a mannequin.",
  "文生影片": "Text to video",
  "斜切": "Slant",
  "斜切 ／": "Slant ／",

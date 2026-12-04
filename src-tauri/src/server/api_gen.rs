@@ -475,13 +475,19 @@ fn ignored_notes(p: &Map<String, Value>, fam: &str, mode: &str) -> Vec<String> {
     if ctl("control") && !(fam == families::ANIMA && sampled) {
         out.push(format!("構圖控制只在 Anima 的文生圖、圖生圖有作用：這次（{name}・{mode}）沒有套用"));
     }
-    if ctl("moss_control") && !(fam == families::MOSS && mode == "txt2img") {
-        out.push(format!("色彩／深度控制只在 MOSS 的文生圖有作用：這次（{name}・{mode}）沒有套用"));
+    if ctl("moss_control") && !(fam == families::MOSS && matches!(mode, "txt2img" | "img2img")) {
+        out.push(format!("色彩／深度控制只在 MOSS 的文生圖、圖生圖有作用：這次（{name}・{mode}）沒有套用"));
     }
     let pose = p.get("pose_control").is_some_and(|pc| ["depth", "pose"].iter().any(|k| pc.get(*k).and_then(Value::as_str).is_some_and(|x| !x.is_empty())));
+    // MOSS 的圖生圖要接控制轉接器才有效（衣姿帶 adapter、或勾了構圖控制）；沒轉接器就還是只算文生圖
+    let moss_adapter = p
+        .get("pose_control")
+        .and_then(|pc| pc.get("adapter"))
+        .and_then(Value::as_str)
+        .is_some_and(|a| !a.is_empty());
     let pose_ok = match fam {
         families::ANIMA => sampled,
-        families::MOSS => mode == "txt2img",
+        families::MOSS => mode == "txt2img" || (mode == "img2img" && moss_adapter),
         families::QWEN21 => true,
         _ => false,
     };
