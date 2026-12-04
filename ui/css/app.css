@@ -2528,3 +2528,7 @@ html.solo .side-nav { display: none; }
 .lbind-fields label { font-size: 12px; font-weight: 600; }
 .lbind-fields .keep { color: var(--warn); font-weight: 400; }
 @media (max-width: 620px) { .lbind-preview { grid-template-columns: 1fr; } }
+
+/* MOSS 子模式（2026-12-05）：掛在模式列下面，只在 MOSS＋圖生圖出現，不佔左欄 */
+#stageModes { flex-wrap: wrap; }
+#mossSubSeg { flex-basis: 100%; margin-top: 4px; }

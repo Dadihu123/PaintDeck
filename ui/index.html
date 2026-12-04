@@ -487,7 +487,13 @@
       <button data-mode="upscale" data-ic="zoom" type="button">放大</button>
       <button data-mode="strip" data-ic="i2i" type="button" hidden></button>
       <button data-mode="sheet" data-ic="multi" type="button" title="角色四視圖（設定稿）一次改：換衣服、改顏色、脫衣，每個視角同步改（支援 Qwen 2.1／MiniMax H3 Image）">多視圖編輯</button>
-    </div><button class="akey sm stage-tasks-btn" id="stageTasksBtn" type="button" aria-pressed="true" title="收起／打開任務欄">任務 <span class="vfd sm" id="stageTasksN" hidden></span></button></div>
+    </div><div class="chips" id="mossSubSeg" role="tablist" aria-label="MOSS 子模式" hidden>
+        <button class="chip" data-moss="plain" type="button" role="tab" title="純圖生圖／改圖，不掛編輯 LoRA">一般改圖</button>
+        <button class="chip" data-moss="a2r" type="button" role="tab" title="漫畫轉真人：掛 A2R／寫實 LoRA，走編輯編碼">漫改真人</button>
+        <button class="chip" data-moss="character" type="button" role="tab" title="第 1 張＝場景，第 2 張起＝人物參考">換人</button>
+        <button class="chip" data-moss="outfit" type="button" role="tab" title="第 1 張＝人物，第 2 張＝衣服">換衣</button>
+        <button class="chip" data-moss="pose" type="button" role="tab" title="用深度圖／色塊控制姿勢與構圖（衣姿的 3D 人偶最準）">姿勢</button>
+      </div><button class="akey sm stage-tasks-btn" id="stageTasksBtn" type="button" aria-pressed="true" title="收起／打開任務欄">任務 <span class="vfd sm" id="stageTasksN" hidden></span></button></div>
   <section class="panel monitor stage screws" aria-label="畫面">
     <div class="readout" aria-live="polite"><span id="osdl">● READY</span><span class="sep"></span><div id="viewSrc" hidden><button type="button" class="akey sm" data-v="input" aria-pressed="false">輸入圖</button><button type="button" class="akey sm" data-v="result" aria-pressed="true"><span>結果</span><i class="tab-dot" hidden></i></button></div><span id="osdm">—</span><span class="grow"></span><span class="a" id="osdr"></span><span class="muted sm view-meta" id="viewMeta"></span></div>
     <div class="viewer" id="viewer">

@@ -129,3 +129,20 @@ test('修正：加速關閉回 25 步／CFG 3、照指令改圖把重繪設 1、
   assert.match(src, /typeof l\.strength === "number" \? l\.strength : pick\.strength/);
   assert.match(src, /typeof l\.strength === "number" \? l\.strength : MOSS_CHARREF\.strength/);
 });
+
+test('MOSS 子導航：只在 MOSS 圖生圖出現，選了子模式只顯示對應參數', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../ui/index.html'), 'utf8');
+  assert.ok(html.includes('id="mossSubSeg"'), '子導航容器');
+  for (const k of ['plain', 'a2r', 'character', 'outfit', 'pose']) {
+    assert.ok(html.includes(`data-moss="${k}"`), `子模式 ${k}`);
+  }
+  // 只在 MOSS＋圖生圖出現；三列依子模式切換
+  assert.match(src, /F\("mossSubSeg"\)\.hidden = !mossImg;/);
+  assert.match(src, /F\("mossEditRow"\)\.hidden = !mossImg \|\| sub === "pose";/);
+  assert.match(src, /F\("mossA2RRow"\)\.hidden = !mossImg \|\| sub !== "a2r";/);
+  assert.match(src, /F\("mossTaskRow"\)\.hidden = !mossImg \|\| !\(sub === "character" \|\| sub === "outfit"\);/);
+  // 姿勢：開構圖控制、收掉編輯編碼；一般改圖：全關
+  assert.match(src, /if \(F\("ctrlOn"\)\) F\("ctrlOn"\)\.checked = true;/);
+  assert.match(src, /else if \(id === "plain"\) \{/);
+  assert.match(src, /\$\$\("#mossSubSeg button"\)\.forEach\(\(b\) => \{ b\.onclick = \(\) => setMossSub\(b\.dataset\.moss\); \}\);/);
+});

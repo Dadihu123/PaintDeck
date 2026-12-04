@@ -264,6 +264,7 @@ export function init() {
   F("mossEdit").onchange = (e) => setMossEdit(e.target.checked);
   F("mossA2R").onchange = (e) => setMossA2R(e.target.value);
   F("mossTask").onchange = (e) => setMossTask(e.target.value);
+  $$("#mossSubSeg button").forEach((b) => { b.onclick = () => setMossSub(b.dataset.moss); });
   F("mossEditFmt").onchange = () => { familyUI(); save(); };
   F("ipMethod").onchange = () => { F("denoise").value = F("ipMethod").value === "lllite" ? 1 : 0.75; F("denoiseOut").textContent = F("denoise").value; save(); };
   F("ipArea").onchange = () => { F("ipPadRow").hidden = F("ipArea").value !== "masked"; save(); };
@@ -715,6 +716,53 @@ function setMossTask(id) {
   }
   renderLoras();
   syncMossTask();
+  familyUI();
+  save();
+}
+
+/** 目前是哪個 MOSS 子模式（由狀態反推，不另存變數）：換人／換衣看下拉，漫改看有沒有掛 A2R，姿勢看構圖控制有沒有開 */
+function mossSubCur() {
+  const t = F("mossTask") ? F("mossTask").value : "";
+  if (t === "character" || t === "outfit") return t;
+  if (a2rCur()) return "a2r";
+  if (F("ctrlOn") && F("ctrlOn").checked) return "pose";
+  return "plain";
+}
+
+function syncMossSub() {
+  const cur = mossSubCur();
+  $$("#mossSubSeg button").forEach((b) => {
+    const on = b.dataset.moss === cur;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-selected", on ? "true" : "false");
+  });
+}
+
+/** 切換子模式：每一種只做它需要的事，其餘收乾淨（避免「看起來開著、其實沒生效」） */
+function setMossSub(id) {
+  if (id === "pose") {
+    F("mossTask").value = "";
+    setMossA2R("");
+    setMossEdit(false);
+    if (F("ctrlOn")) F("ctrlOn").checked = true;
+    if (fam() === "moss") { F("ctrlMossDepth").checked = true; F("ctrlMossColor").checked = true; }
+    toast("姿勢：把深度圖拖進「構圖控制」的控制圖（衣姿的 3D 人偶最準，結束點用 0.5）", "ok");
+  } else if (id === "plain") {
+    F("mossTask").value = "";
+    setMossA2R("");
+    setMossEdit(false);
+    if (F("ctrlOn")) F("ctrlOn").checked = false;
+  } else if (id === "a2r") {
+    F("mossTask").value = "";
+    if (!a2rCur()) {
+      const first = MOSS_A2R.find((a) => (app.state?.models?.loras || []).some((x) => a.is(x.name)));
+      if (first) setMossA2R(first.id);
+      else toast("這台沒裝 A2R 或 Realism 的 LoRA", "err");
+    } else setMossEdit(true);
+  } else {
+    setMossTask(id);
+  }
+  syncMossSub();
   familyUI();
   save();
 }
@@ -1184,11 +1232,15 @@ function familyUI() {
   F("upscaleBox").hidden = S.mode !== "upscale" || cw;
   F("denoiseBox").hidden = !(S.mode === "inpaint" || (S.mode === "img2img" && !multiActive));
   F("denoiseHint").textContent = (q ? MODE_HINT_Q : mm ? MODE_HINT_MM : fam() === "moss" ? MODE_HINT_M : MODE_HINT)[S.mode] || "";
-  F("mossEditRow").hidden = !(fam() === "moss" && S.mode === "img2img");
-  F("mossA2RRow").hidden = F("mossEditRow").hidden;
-  F("mossTaskRow").hidden = F("mossEditRow").hidden;
-  F("mossEditFmtRow").hidden = !editOn();
-  if (!F("mossA2RRow").hidden) { syncA2R(); syncMossTask(); }
+  // MOSS 子模式（2026-12-05）：模式列下面的子導航決定顯示哪一列，左欄只留「加速」
+  const mossImg = fam() === "moss" && S.mode === "img2img";
+  F("mossSubSeg").hidden = !mossImg;
+  const sub = mossImg ? mossSubCur() : "plain";
+  F("mossEditRow").hidden = !mossImg || sub === "pose";
+  F("mossA2RRow").hidden = !mossImg || sub !== "a2r";
+  F("mossTaskRow").hidden = !mossImg || !(sub === "character" || sub === "outfit");
+  F("mossEditFmtRow").hidden = !mossImg || !editOn();
+  if (mossImg) { syncA2R(); syncMossTask(); syncMossSub(); }
   if (editOn()) F("denoiseHint").textContent = "照指令改圖：輸入圖只當參考，從空白重畫（重繪固定 1）。提示詞寫要怎麼改，例如「把外套改成紅色，其他保持不變」。";
   pe.refreshTask();
   renderLocked();
