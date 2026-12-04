@@ -262,6 +262,7 @@ export function init() {
   F("mossAccel").onchange = (e) => setMossAccel(e.target.value);
   F("mossDeband").onchange = (e) => setMossDeband(e.target.checked);
   F("mossEdit").onchange = (e) => setMossEdit(e.target.checked);
+  F("mossA2R").onchange = (e) => setMossA2R(e.target.value);
   F("ipMethod").onchange = () => { F("denoise").value = F("ipMethod").value === "lllite" ? 1 : 0.75; F("denoiseOut").textContent = F("denoise").value; save(); };
   F("ipArea").onchange = () => { F("ipPadRow").hidden = F("ipArea").value !== "masked"; save(); };
   F("upRefine").onchange = () => { F("upRefineRow").hidden = !F("upRefine").checked; save(); };
@@ -638,6 +639,63 @@ const controlLora = () => (app.state?.models?.loras || []).find((x) => MOSS_CONT
 // 預設的 chinoll Moss-Image-Edit 在 MOSS 包裡；使用者自己掛了別的編輯 LoRA（Civitai）就不加
 const MOSS_EDIT = listed({ re: /(^|[\\/])moss_edit_chinoll[^\\/]*\.safetensors$/i, rel: "loras/moss/moss_edit_chinoll.safetensors", strength: 1.0 });
 const editOn = () => fam() === "moss" && S.mode === "img2img" && F("mossEdit").checked;
+
+// 漫改真人（2026-12-03）：四條編輯 LoRA 都是「圖生圖 + TextEncodeMOSSImageEdit」才有效果，
+// 掛在普通文生圖上不會作用。選了會自動掛 LoRA（0.8）、打開「照指令改圖」、把觸發詞補進提示詞。
+const MOSS_A2R = [
+  { id: "a2r3000", label: "漫轉真 A2R（3000 步）", trigger: "A2R", strength: 0.8,
+    rel: "loras/moss/Excellent-Loras/真漫转换/漫转真Moss_SFT_Edit_A2R_v1_000003000.safetensors",
+    re: /A2R_v1_000003000|漫转真Moss_SFT_Edit_A2R_v1_000003000/i },
+  { id: "a2r6000", label: "漫轉真 A2R（6000 步）", trigger: "A2R", strength: 0.8,
+    rel: "loras/moss/Excellent-Loras/真漫转换/Moss_SFT_Edit_A2R_v1_000006000.safetensors",
+    re: /Moss_SFT_Edit_A2R_v1_000006000/i },
+  { id: "no1", label: "NO1 anime2real（無觸發詞）", trigger: "", strength: 0.8,
+    rel: "loras/moss/Excellent-Loras/真漫转换/NO1.anime2real.safetensors",
+    re: /NO1\.anime2real/i },
+  { id: "realism", label: "Realism Transform", trigger: "transform to realism", strength: 0.8,
+    rel: "loras/moss/moss_realism_transform.safetensors",
+    re: /moss_realism_transform/i },
+].map((a) => listed({ ...a }));
+const a2rCur = () => MOSS_A2R.find((a) => S.loras.some((l) => l.enabled && a.is(l.name)));
+
+/** 把一個詞補進提示詞尾巴（已經有就不重複加；大小寫不分） */
+function addPromptWord(w) {
+  const box = F("prompt");
+  const cur = box.value;
+  if (!w || cur.toLowerCase().includes(w.toLowerCase())) return;
+  box.value = cur.trim() ? `${cur.replace(/[,\s]+$/, "")}, ${w}` : w;
+  box.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function setMossA2R(id) {
+  const pick = MOSS_A2R.find((a) => a.id === id) || null;
+  S.loras = S.loras.filter((x) => !MOSS_A2R.some((a) => a.is(x.name)));
+  if (!pick) {
+    renderLoras(); syncA2R(); save();
+    return;
+  }
+  const l = (app.state?.models?.loras || []).find((x) => pick.is(x.name));
+  if (!l) {
+    F("mossA2R").value = "";
+    return fetchListed(pick.rel, ` ${pick.label}`, "?", () => setMossA2R(pick.id));
+  }
+  S.loras.push({ name: l.name, strength: pick.strength, enabled: true, title: l.title, min: l.min, max: l.max, slider: l.slider });
+  // 編輯 LoRA 只有 edit 編碼才有效：沒開就順便開（會自己補 chinoll 的判斷在 setMossEdit 裡）
+  if (!F("mossEdit").checked) setMossEdit(true); else renderLoras();
+  addPromptWord(pick.trigger);
+  if (accelCur() && accelCur().id === "4") toast("4 步加速配編輯 LoRA 很容易崩，建議把「MOSS 加速」改成 8 步以上", "err");
+  syncA2R(); save();
+}
+
+function syncA2R() {
+  const sel = F("mossA2R");
+  if (!sel) return;
+  const have = (a) => (app.state?.models?.loras || []).some((x) => a.is(x.name));
+  const cur = a2rCur();
+  const want = MOSS_A2R.filter((a) => have(a) || a === cur);
+  sel.replaceChildren(el("option", { value: "" }, "關"), ...want.map((a) => el("option", { value: a.id }, a.label + (have(a) ? "" : "（未安裝）"))));
+  sel.value = cur ? cur.id : "";
+}
 function setMossEdit(on) {
   F("mossEdit").checked = on;
   if (on && !S.loras.some((l) => l.enabled && /edit|a2r|2real|2anime/i.test(l.name))) {
@@ -649,7 +707,10 @@ function setMossEdit(on) {
       else S.loras.push({ name: l.name, strength: MOSS_EDIT.strength, enabled: true, title: l.title, min: l.min, max: l.max, slider: l.slider });
     }
   }
+  // 取消「照指令改圖」：A2R 那幾條沒有 edit 編碼不會有作用，一起收掉，避免以為還開著
+  if (!on) S.loras = S.loras.filter((x) => !MOSS_A2R.some((a) => a.is(x.name)));
   renderLoras();
+  syncA2R();
   familyUI();
   save();
 }
@@ -1038,6 +1099,8 @@ function familyUI() {
   F("denoiseBox").hidden = !(S.mode === "inpaint" || (S.mode === "img2img" && !multiActive));
   F("denoiseHint").textContent = (q ? MODE_HINT_Q : mm ? MODE_HINT_MM : fam() === "moss" ? MODE_HINT_M : MODE_HINT)[S.mode] || "";
   F("mossEditRow").hidden = !(fam() === "moss" && S.mode === "img2img");
+  F("mossA2RRow").hidden = F("mossEditRow").hidden;
+  if (!F("mossA2RRow").hidden) syncA2R();
   if (editOn()) F("denoiseHint").textContent = "照指令改圖：輸入圖只當參考，從空白重畫（重繪固定 1）。提示詞寫要怎麼改，例如「把外套改成紅色，其他保持不變」。";
   pe.refreshTask();
   renderLocked();

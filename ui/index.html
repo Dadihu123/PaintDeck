@@ -100,6 +100,7 @@
       <label class="check" id="mossDebandRow" hidden title="MOSS-Image SFT 在天空、漸層、霧、大片單色的地方容易出現直條色帶；勾了自動掛去色帶修正（把第 37～41 層換回 Base 的權重，強度 1.0）"><input type="checkbox" id="mossDeband"> MOSS 去色帶：天空、漸層不出直條紋（SFT 模型用）</label>
       <div id="mossTeRow" hidden title="MOSS 用來讀提示詞的語言模型。4B 是社群做的省記憶體版（Qwen3.5-4B＋轉接器），記憶體少的電腦用；同一個種子畫出來會跟 9B 有點不一樣"><span class="sub">MOSS 文字編碼器</span><select id="mossTe"><option value="9b">9B（原版，最準）</option><option value="4b">4B（省記憶體）</option></select></div>
       <label class="check" id="mossEditRow" hidden title="提示詞寫要怎麼改（例如「把外套改成紅色，其他不變」）。要掛 MOSS 編輯 LoRA：預設的 chinoll Moss-Image-Edit 會自動掛上，Civitai 的編輯 LoRA 也能用"><input type="checkbox" id="mossEdit"> 照指令改圖：輸入圖當參考，照提示詞改（MOSS 編輯 LoRA，重繪固定 1）</label>
+      <div class="row gap wrap" id="mossA2RRow" hidden><span class="sub inline">漫改真人</span><select id="mossA2R" aria-label="漫改真人 LoRA"></select><span class="muted sm">選了會自動掛 LoRA、打開「照指令改圖」、把觸發詞補進提示詞</span></div>
       <div class="muted sm" id="modelHint"></div>
       <div class="row gap wrap" id="exportRow"><button class="akey sm" id="readMeta" data-ic="rewind" type="button" title="拖一張圖進來，讀出它的提示詞、步數、取樣器、種子、模型、LoRA，可以直接套用（ComfyUI、WebUI、C 站原圖都看得懂）">讀圖片參數…</button><button class="akey sm" id="exportGraph" data-ic="floppy" type="button" title="把目前這個功能（照生成頁現在的設定）存成 ComfyUI 工作流，拿到 ComfyUI 改好再匯回來，就能取代內建的">拿去 ComfyUI 改…</button></div>
       <div class="warnbox sm" id="noModels" hidden>還沒有可以用的生圖模型（可能是安裝時跳過了下載那一步）。<a class="akey sm go" href="/setup#models">去下載模型</a></div>

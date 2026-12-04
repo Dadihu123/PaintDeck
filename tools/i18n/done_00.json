@@ -120,5 +120,11 @@
  "（未安裝）": " (not installed)",
  "4／8／10／16 步：選了自動掛對應 LoRA、步數（與 CFG）跟著改": "4/8/10/16 steps: picks the matching LoRA and updates steps (and CFG)",
  "已掛 {0} 步{1}": "Running {0} steps{1}",
- "、CFG {0}": " · CFG {0}"
+ "、CFG {0}": " · CFG {0}",
+ "漫改真人": "Anime → real",
+ "漫轉真 A2R（3000 步）": "Anime→real A2R (3000 steps)",
+ "漫轉真 A2R（6000 步）": "Anime→real A2R (6000 steps)",
+ "NO1 anime2real（無觸發詞）": "NO1 anime2real (no trigger words)",
+ "選了會自動掛 LoRA、打開「照指令改圖」、把觸發詞補進提示詞": "Picks the LoRA, turns on instruction edit and adds the trigger words",
+ "4 步加速配編輯 LoRA 很容易崩，建議把「MOSS 加速」改成 8 步以上": "4-step speed LoRA often breaks edit LoRAs. Set MOSS speed to 8 steps or more."
 }
