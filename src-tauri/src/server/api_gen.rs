@@ -491,6 +491,29 @@ fn ignored_notes(p: &Map<String, Value>, fam: &str, mode: &str) -> Vec<String> {
         families::QWEN21 => true,
         _ => false,
     };
+    // 深度／色塊控制配「編輯類 LoRA」（A2R、換人用的 charref、通用 edit）實測會整張崩：
+    // 收集到的深度工作流只配風格 LoRA（KOOK、MysticXXX），沒有任何一條把控制跟編輯 LoRA 疊在一起
+    let moss_ctl_on = ctl("moss_control") || pose;
+    if fam == families::MOSS && moss_ctl_on {
+        let bad: Vec<String> = p["loras"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|l| l["enabled"] != false)
+            .filter_map(|l| l["name"].as_str())
+            .filter(|n| {
+                let n = n.to_lowercase();
+                n.contains("a2r") || n.contains("2real") || n.contains("charref") || n.contains("anime2real") || n.contains("moss_edit")
+            })
+            .map(|n| n.rsplit(|c| c == '\\' || c == '/').next().unwrap_or(n).to_string())
+            .collect();
+        if !bad.is_empty() {
+            out.push(format!(
+                "深度／色塊控制配編輯類 LoRA（{}）實測會崩：參考工作流的深度控制只搭風格 LoRA，編輯類（A2R／換人）請關掉構圖控制",
+                bad.join("、")
+            ));
+        }
+    }
     if pose && !pose_ok {
         out.push(format!("姿勢參考圖只在 Anima（文生圖、圖生圖）、MOSS（文生圖）、Qwen 2.1 有作用：這次（{name}・{mode}）沒有套用"));
     }

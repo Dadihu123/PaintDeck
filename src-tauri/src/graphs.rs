@@ -637,6 +637,14 @@ fn model_chain(g: &mut Graph, p: &Value, lll: Vec<Lllite>) -> Ref {
             json!({"model": m, "lora_name": name, "strength_model": 1.0}),
         );
     }
+    // MOSS 色彩／深度控制的轉接器要**最先**掛（2026-12-05）：參考工作流
+    // （Moss Image Creator Workflow Depth to Image）用 rgthree LoRA Stack，第一格就是控制轉接器，
+    // 風格 LoRA 疊在它上面。我們原本掛在最後（疊在編輯／風格 LoRA 之上），實測一加 LoRA 就整張崩。
+    if g.moss() {
+        if let Some(a) = moss_control_adapter(p) {
+            m = g.add("LoraLoaderModelOnly", json!({"model": m, "lora_name": a, "strength_model": 1.0}));
+        }
+    }
     if let Some(Value::Array(ls)) = p.get("loras") {
         for l in ls {
             let enabled = l.get("enabled").map(|v| truthy(Some(v))).unwrap_or(true);
@@ -647,11 +655,6 @@ fn model_chain(g: &mut Graph, p: &Value, lll: Vec<Lllite>) -> Ref {
                     json!({"model": m, "lora_name": l.get("name"), "strength_model": st}),
                 );
             }
-        }
-    }
-    if g.moss() {
-        if let Some(a) = moss_control_adapter(p) {
-            m = g.add("LoraLoaderModelOnly", json!({"model": m, "lora_name": a, "strength_model": 1.0}));
         }
     }
     // 姿勢參考圖（Qwen 2.1）：3D 人偶的深度圖＋骨架，各接一個 Fun ControlNet。
@@ -883,7 +886,7 @@ fn moss_control(g: &mut Graph, p: &Value, pos: Ref, neg: Ref, w: i64, h: i64) ->
                 let bl = g.add("ImageBlur", json!({"image": src, "blur_radius": 15, "sigma": 6.0}));
                 g.add("ImageQuantize", json!({"image": bl, "colors": i(c.get("colors"), 8).clamp(2, 32), "dither": "none"}))
             });
-            (json!({"strength": f(c.get("strength"), 1.0), "start_percent": 0.0, "end_percent": f(c.get("end"), 1.0)}), depth, color)
+            (json!({"strength": f(c.get("strength"), 1.0), "start_percent": 0.0, "end_percent": f(c.get("end"), 0.8)}), depth, color)
         }
         (None, Some(file)) => {
             let li = g.add("LoadImage", json!({"image": format!("{POSE_INPUT}/{file}")}));
@@ -2507,7 +2510,14 @@ mod tests {
         let mc = by_class(&n, "MOSSImageControl");
         assert_eq!(mc.len(), 1, "圖生圖要接控制節點");
         assert_eq!(mc[0]["inputs"]["end_percent"], json!(0.5));
-        assert!(by_class(&n, "LoraLoaderModelOnly").iter().any(|l| l["inputs"]["lora_name"] == "moss/moss-color-depth-control.safetensors"));
+        // 轉接器要排在風格／編輯 LoRA 之前（參考工作流的第一格就是它）
+        let loras: Vec<(String, String)> = n.iter()
+            .filter(|(_, v)| v["class_type"] == "LoraLoaderModelOnly")
+            .map(|(k, v)| (k.clone(), v["inputs"]["lora_name"].as_str().unwrap_or("").to_string()))
+            .collect();
+        let ad = loras.iter().find(|(_, nm)| nm.contains("color-depth-control")).map(|(k, _)| k.clone());
+        assert!(ad.is_some(), "要有控制轉接器");
+        assert_eq!(loras[0].1, "moss/moss-color-depth-control.safetensors", "轉接器要是第一個 patch：{:?}", loras);
         // 跟「漫改真人」疊：控制要包在編輯編碼外面（正面是 TextEncodeMOSSImageEdit 的輸出）
         let mut e = p.clone();
         e["moss_edit"] = json!("ai-toolkit");
