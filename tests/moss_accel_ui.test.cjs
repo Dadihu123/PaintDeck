@@ -72,7 +72,10 @@ test('漫改真人：四條 A2R／寫實 LoRA 的比對規則與觸發詞', () =
 test('漫改真人接線：下拉、自動開「照指令改圖」、取消時一併收掉', () => {
   assert.match(src, /F\("mossA2R"\)\.onchange = \(e\) => setMossA2R\(e\.target\.value\);/);
   assert.match(src, /if \(!F\("mossEdit"\)\.checked\) setMossEdit\(true\);/);
-  assert.match(src, /if \(!on\) S\.loras = S\.loras\.filter\(\(x\) => !MOSS_A2R\.some\(\(a\) => a\.is\(x\.name\)\)\);/);
+  // 取消「照指令改圖」時：A2R 與 charref 一起收掉、換人／換衣下拉歸零（只看函式片段，失敗時不要把整個檔印出來）
+  const editFn = src.slice(src.indexOf('function setMossEdit'), src.indexOf('// MOSS 去色帶'));
+  assert.match(editFn, /S\.loras = S\.loras\.filter\(\(x\) => !MOSS_A2R\.some\(\(a\) => a\.is\(x\.name\)\) && !MOSS_CHARREF\.is\(x\.name\)\);/);
+  assert.match(editFn, /if \(F\("mossTask"\)\) F\("mossTask"\)\.value = ""/);
   assert.match(src, /addPromptWord\(pick\.trigger\)/);
   const html = fs.readFileSync(path.join(__dirname, '../ui/index.html'), 'utf8');
   assert.match(html, /id="mossA2RRow"/);
@@ -86,4 +89,25 @@ test('MOSS 姿勢控制放開到圖生圖（前端入口＋後端校驗＋圖結
   assert.match(api, /let moss_adapter = p/);
   const g = fs.readFileSync(path.join(__dirname, '../src-tauri/src/graphs.rs'), 'utf8');
   assert.match(g, /if g\.moss\(\) && moss_control_adapter\(p\)\.is_some\(\) \{/);
+});
+
+test('換人／換衣：範本指向第1／第2張，角色參考 LoRA 有對照，編輯版面可選', () => {
+  // 範本文字（會塞進提示詞，用「第N張」指參考圖）
+  assert.match(src, /prompt: "把第1張的人物換成第2張的人物/);
+  assert.match(src, /prompt: "把第2張的衣服穿到第1張的人身上/);
+  // 角色參考 LoRA：只認 moss_image_charref
+  const m = src.match(/MOSS_CHARREF = listed\(\{ re: \/(.+?)\/i/);
+  assert.ok(m, 'MOSS_CHARREF 要有比對規則');
+  const re = new RegExp(m[1], 'i');
+  assert.ok(re.test('moss\\Excellent-Loras\\EDIT\\moss_image_charref_v2.safetensors'));
+  assert.ok(!re.test('moss\\moss_edit_chinoll.safetensors'));
+  // 編輯版面：不再是寫死 auto
+  assert.match(src, /p\.moss_edit = F\("mossEditFmt"\)\.value \|\| "auto"/);
+  assert.match(src, /"longEdge", "mossTask", "mossEditFmt"\]/);
+  // 取消「照指令改圖」時把換人／換衣選單也歸零
+  const html = fs.readFileSync(path.join(__dirname, '../ui/index.html'), 'utf8');
+  for (const id of ['mossTaskRow', 'mossTask', 'mossEditFmtRow', 'mossEditFmt', 'mossTaskInfo']) {
+    assert.ok(html.includes(`id="${id}"`), id);
+  }
+  assert.match(html, /<option value="ai-toolkit \(kv_cache off\)">/);
 });

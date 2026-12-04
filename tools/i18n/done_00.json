@@ -127,5 +127,16 @@
  "NO1 anime2real（無觸發詞）": "NO1 anime2real (no trigger words)",
  "選了會自動掛 LoRA、打開「照指令改圖」、把觸發詞補進提示詞": "Picks the LoRA, turns on instruction edit and adds the trigger words",
  "4 步加速配編輯 LoRA 很容易崩，建議把「MOSS 加速」改成 8 步以上": "4-step speed LoRA often breaks edit LoRAs. Set MOSS speed to 8 steps or more.",
- "文生圖：照參考圖的姿勢和構圖從頭畫；圖生圖：以輸入圖為底，用同一套深度／色塊微調。照片類結束點用 1，3D 人偶這種合成圖用 0.5 比較不會畫成人偶": "Text to image: builds the pose and layout from the reference. Image to image: keeps your input and nudges layout with the same depth/color maps. Use end 1 for photos, 0.5 for 3D mannequins so it does not paint a mannequin."
+ "文生圖：照參考圖的姿勢和構圖從頭畫；圖生圖：以輸入圖為底，用同一套深度／色塊微調。照片類結束點用 1，3D 人偶這種合成圖用 0.5 比較不會畫成人偶": "Text to image: builds the pose and layout from the reference. Image to image: keeps your input and nudges layout with the same depth/color maps. Use end 1 for photos, 0.5 for 3D mannequins so it does not paint a mannequin.",
+ "換人／換衣": "Swap person / outfit",
+ "換人物（第1張=場景，第2張起=人物參考）": "Swap person (1st = scene, 2nd+ = person refs)",
+ "換衣服（第1張=人物，第2張=衣服）": "Swap outfit (1st = person, 2nd = clothes)",
+ "編輯版面": "Edit layout",
+ "自動（照掛的 LoRA 猜）": "Auto (guess from the LoRA)",
+ "ai-toolkit（kv_cache off）": "ai-toolkit (kv_cache off)",
+ "畫面糊掉或人臉崩掉時換一個試試": "Switch to another one if the result is muddy or faces break",
+ "第 1 張＝場景／目標圖，第 2 張起＝人物參考（最多 4 張）": "1st = scene/target, 2nd+ = person references (up to 4)",
+ "第 1 張＝人物，第 2 張＝衣服": "1st = person, 2nd = clothes",
+ "{0}要 2 張以上的參考圖：{1}": "{0} needs at least 2 reference images: {1}",
+ "（目前 {0} 張）": " (currently {0})"
 }

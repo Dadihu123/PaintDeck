@@ -263,6 +263,8 @@ export function init() {
   F("mossDeband").onchange = (e) => setMossDeband(e.target.checked);
   F("mossEdit").onchange = (e) => setMossEdit(e.target.checked);
   F("mossA2R").onchange = (e) => setMossA2R(e.target.value);
+  F("mossTask").onchange = (e) => setMossTask(e.target.value);
+  F("mossEditFmt").onchange = () => { familyUI(); save(); };
   F("ipMethod").onchange = () => { F("denoise").value = F("ipMethod").value === "lllite" ? 1 : 0.75; F("denoiseOut").textContent = F("denoise").value; save(); };
   F("ipArea").onchange = () => { F("ipPadRow").hidden = F("ipArea").value !== "masked"; save(); };
   F("upRefine").onchange = () => { F("upRefineRow").hidden = !F("upRefine").checked; save(); };
@@ -658,6 +660,61 @@ const MOSS_A2R = [
 ].map((a) => listed({ ...a }));
 const a2rCur = () => MOSS_A2R.find((a) => S.loras.some((l) => l.enabled && a.is(l.name)));
 
+// 換人／換衣（2026-12-04）：兩者都靠「編輯編碼＋多張參考圖」，所以選了會自動打開「照指令改圖」。
+// 提示詞範本用「第N張」指參考圖（MOSS 沒有 <imageN> 語法，refs.js 插進去的也是這個寫法）。
+const MOSS_CHARREF = listed({ re: /moss_image_charref/i, rel: "loras/moss/Excellent-Loras/EDIT/moss_image_charref_v2.safetensors", strength: 0.8 });
+const MOSS_TASK = {
+  character: {
+    title: "換人物",
+    tip: "第 1 張＝場景／目標圖，第 2 張起＝人物參考（最多 4 張）",
+    prompt: "把第1張的人物換成第2張的人物，保留構圖、姿勢、服裝與背景",
+    lora: true,
+  },
+  outfit: {
+    title: "換衣服",
+    tip: "第 1 張＝人物，第 2 張＝衣服",
+    prompt: "把第2張的衣服穿到第1張的人身上，保留臉、姿勢與背景",
+    lora: false,
+  },
+};
+const taskCur = () => F("mossTask")?.value || "";
+
+function setMossTask(id) {
+  const t = MOSS_TASK[id] || null;
+  // 換人／換衣只有「編輯編碼」吃得到多張參考圖：先確保模式與開關
+  if (t) {
+    if (S.mode !== "img2img") setMode("img2img");
+    if (!F("mossEdit").checked) setMossEdit(true);
+    if (refs.get().length < 2) toast(`${t.title}要 2 張以上的參考圖：${t.tip}`, "err");
+    // 角色參考 LoRA（有裝才加）
+    if (t.lora && !S.loras.some((l) => l.enabled && MOSS_CHARREF.is(l.name))) {
+      const l = (app.state?.models?.loras || []).find((x) => MOSS_CHARREF.is(x.name));
+      if (l) S.loras.push({ name: l.name, strength: MOSS_CHARREF.strength, enabled: true, title: l.title, min: l.min, max: l.max, slider: l.slider });
+    }
+    if (!t.lora) S.loras = S.loras.filter((x) => !MOSS_CHARREF.is(x.name));
+    // 提示詞範本：已經有「第1張」就不重複塞
+    const box = F("prompt");
+    if (!box.value.includes("第1張")) {
+      box.value = box.value.trim() ? `${box.value.replace(/[,\s]+$/, "")}, ${t.prompt}` : t.prompt;
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  } else {
+    S.loras = S.loras.filter((x) => !MOSS_CHARREF.is(x.name));
+  }
+  renderLoras();
+  syncMossTask();
+  familyUI();
+  save();
+}
+
+function syncMossTask() {
+  const info = F("mossTaskInfo");
+  if (!info) return;
+  const t = MOSS_TASK[taskCur()];
+  const n = refs.get().length;
+  info.textContent = t ? `${t.tip}（目前 ${n} 張）` : "";
+}
+
 /** 把一個詞補進提示詞尾巴（已經有就不重複加；大小寫不分） */
 function addPromptWord(w) {
   const box = F("prompt");
@@ -708,7 +765,10 @@ function setMossEdit(on) {
     }
   }
   // 取消「照指令改圖」：A2R 那幾條沒有 edit 編碼不會有作用，一起收掉，避免以為還開著
-  if (!on) S.loras = S.loras.filter((x) => !MOSS_A2R.some((a) => a.is(x.name)));
+  if (!on) {
+    S.loras = S.loras.filter((x) => !MOSS_A2R.some((a) => a.is(x.name)) && !MOSS_CHARREF.is(x.name));
+    if (F("mossTask")) F("mossTask").value = "";
+  }
   renderLoras();
   syncA2R();
   familyUI();
@@ -1101,7 +1161,9 @@ function familyUI() {
   F("denoiseHint").textContent = (q ? MODE_HINT_Q : mm ? MODE_HINT_MM : fam() === "moss" ? MODE_HINT_M : MODE_HINT)[S.mode] || "";
   F("mossEditRow").hidden = !(fam() === "moss" && S.mode === "img2img");
   F("mossA2RRow").hidden = F("mossEditRow").hidden;
-  if (!F("mossA2RRow").hidden) syncA2R();
+  F("mossTaskRow").hidden = F("mossEditRow").hidden;
+  F("mossEditFmtRow").hidden = !editOn();
+  if (!F("mossA2RRow").hidden) { syncA2R(); syncMossTask(); }
   if (editOn()) F("denoiseHint").textContent = "照指令改圖：輸入圖只當參考，從空白重畫（重繪固定 1）。提示詞寫要怎麼改，例如「把外套改成紅色，其他保持不變」。";
   pe.refreshTask();
   renderLocked();
@@ -1575,7 +1637,7 @@ export function collectParams() {
   // 姿勢參考圖（MOSS）：有色彩／深度控制轉接器就改用它（深度圖當控制、從空白畫），沒有照舊從深度圖重繪
   if (fam() === "moss" && p.pose_control && controlLora()) p.pose_control = { ...p.pose_control, adapter: controlLora().name };
   if (layOn() && !editOn()) { const boxes = lay.usable(); if (boxes.length) p.layout = boxes; }
-  if (editOn()) p.moss_edit = "auto";
+  if (editOn()) p.moss_edit = F("mossEditFmt").value || "auto";
   if (fam() === "moss" && F("mossTe").value === "4b") p.moss_te = "4b";
   if (fam() === "custom") {
     // 工作流組：「工作流參數」面板改過的值（鍵是「節點編號.欄位」，後端最後套上）
@@ -1596,7 +1658,7 @@ const FORM_IDS = ["mmRatio", "mmMp", "mmTiled", "mmTe", "mmPe", "prompt", "negat
   "hiresOn", "hiresScale", "hiresDenoise", "hiresUpscaler", "ctrlOn", "ctrlType", "ctrlPre", "ctrlStr", "ctrlEnd", "ctrlInvert", "ctrlMossDepth", "ctrlMossColor", "mossTe", "model", "steps", "cfg", "sampler", "scheduler", "turboLora", "seed", "count", "refPixels",
   "stripEngine", "stripTarget", "stripKeep", "stripRefine", "stripDenoise", "stripMerge", "stripExtra", "stripTags", "sheetEngine", "sheetReq",
   "opTop", "opBottom", "opLeft", "opRight", "opFeather", "autoDetail", "detailDenoise", "batchLines",
-  "ipSoft", "fdOn", "fdMax", "fdDenoise", "longEdge"];
+  "ipSoft", "fdOn", "fdMax", "fdDenoise", "longEdge", "mossTask", "mossEditFmt"];
 
 // 網頁剛打開時，模型、取樣器這些下拉選單還沒有選項（要等 onState 讀到清單）。
 // 這時套進去的值先記在這裡，存表單時照用；不然會存成空字串，重新整理後模型被換回預設、步數卻留著
