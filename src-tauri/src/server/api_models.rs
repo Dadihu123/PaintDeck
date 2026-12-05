@@ -598,7 +598,18 @@ async fn resolve_civitai_page(app: &Shared, raw: &str, kind: &str) -> Result<Str
     let files = ver["files"].as_array().cloned().unwrap_or_default();
     let pick = pick_civitai_file(&files, kind)
         .ok_or_else(|| "這個版本沒有可下載的檔案".to_string())?;
-    let fid = pick["id"].as_i64();
+    // 最保險：用 C 站每個檔案自帶的 downloadUrl（已經帶好版本與 fileId）
+    if let Some(u) = pick["downloadUrl"].as_str() {
+        if let Ok(parsed) = reqwest::Url::parse(u) {
+            if parsed.host_str() == Some("civitai.com") && parsed.path().starts_with("/api/download/models/") {
+                return Ok(u.to_string());
+            }
+        }
+    }
+    // 退路：自己組（fileId 可能是數字或字串）
+    let fid = pick["id"]
+        .as_i64()
+        .or_else(|| pick["id"].as_str().and_then(|s| s.parse::<i64>().ok()));
     Ok(match fid {
         Some(f) if f > 0 => format!("https://civitai.com/api/download/models/{vid}?fileId={f}"),
         _ => format!("https://civitai.com/api/download/models/{vid}"),
