@@ -266,14 +266,17 @@ function civitaiPart(c, body) {
       hb.insertBefore(c.paidB, hb.querySelector(".badge.nsfw"));
     }
     c.ft.replaceChildren();
-    // 「已安裝」只代表目前選的那個檔案有；還是要能下載別的檔案（換 bf16／重新下載）
-    if (c.file?.installed) c.ft.append(el("span", { class: "badge ok" }, "這個檔案已安裝"));
-    if (c.ver?.installed_partial && !c.file?.installed) c.ft.append(el("span", { class: "badge", title: "這個版本的其他檔案已經有了" }, "已安裝（部分）"));
-    if (c.file && !c.file.installed) {
+    // 看「目前選中的那個檔案」：已經有就只顯示已安裝，不再給下載按鈕
+    if (c.file?.installed) {
+      c.ft.append(el("span", { class: "badge ok" }, "已安裝"));
+      c.ft.append(el("button", {
+        class: "btn sm", type: "button", title: "這個檔案已經有了；要再抓一次就按這裡",
+        onclick: () => { if (confirm(`這台電腦已經有「${c.file.name}」了，還要再下載一次嗎？`)) download(c, c.ver, c.file); },
+      }, "重新下載"));
+    } else if (c.file) {
       c.ft.append(el("button", { class: "btn sm primary", type: "button", title: c.ver?.paid ? paidTip(c.ver.paid) : "", onclick: () => download(c, c.ver, c.file) },
         `${c.ver?.paid ? "付費版・" : ""}下載（${c.file.size ? fmtBytes(c.file.size) : "?"}）`));
-    } else if (c.file) {
-      c.ft.append(el("button", { class: "btn sm", type: "button", title: "這個檔案已經有了；要再抓一次就按這裡", onclick: () => { if (confirm(`這台電腦已經有「${c.file.name}」了，還要再下載一次嗎？`)) download(c, c.ver, c.file); } }, "重新下載"));
+      if (c.ver?.installed_partial) c.ft.append(el("span", { class: "muted sm", title: "這個版本的其他檔案已經有了" }, "已安裝（部分）"));
     }
     else c.ft.append(el("span", { class: "muted sm" }, "這個版本沒有檔案"));
     c.ft.append(link(it));

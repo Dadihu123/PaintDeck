@@ -192,6 +192,13 @@ fn mark_installed(items: &mut [Value], have: &HashSet<String>) {
             for v in vs {
                 let files: Vec<&Value> = v["files"].as_array().into_iter().flatten().collect();
                 let models: Vec<&Value> = files.iter().copied().filter(|f| civitai_modelish(f)).collect();
+                // 每個檔案各自標 installed：介面要依「選中的那個檔案」決定能不能下載
+                if let Some(fs) = v["files"].as_array_mut() {
+                    for f in fs.iter_mut() {
+                        let hit = f["name"].as_str().is_some_and(|n| have.contains(&n.to_lowercase()));
+                        f["installed"] = json!(hit);
+                    }
+                }
                 let has = |f: &&Value| f["name"].as_str().is_some_and(|n| have.contains(&n.to_lowercase()));
                 let pool: Vec<&Value> = if models.is_empty() { files.clone() } else { models.clone() };
                 let present = pool.iter().filter(|f| has(f)).count();
