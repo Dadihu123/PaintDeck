@@ -572,6 +572,59 @@ pub fn download_url(raw: &str) -> Result<String, String> {
     Ok(u.to_string())
 }
 
+/// C 站模型頁（沒帶版本）→ 用 API 查主要版本，挑一個檔案組成下載網址。
+/// 主模型優先挑 bf16（品質最好；int8 是給小顯卡），LoRA／VAE 挑 primary，都沒有就第一個有 downloadUrl 的。
+async fn resolve_civitai_page(app: &Shared, raw: &str, kind: &str) -> Result<String, String> {
+    let mut u = reqwest::Url::parse(raw.trim()).map_err(|_| "網址看不懂：要是 https:// 開頭的完整網址".to_string())?;
+    if matches!(u.host_str().unwrap_or("").to_lowercase().as_str(), "civitai.red" | "www.civitai.red") {
+        u.set_host(Some("civitai.com")).ok();
+    }
+    let seg: Vec<&str> = u.path().split('/').filter(|s| !s.is_empty()).collect();
+    let id = seg
+        .get(1)
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|_| seg.first() == Some(&"models"))
+        .ok_or_else(|| "Civitai 的網址要長這樣：https://civitai.com/models/123456（或加 ?modelVersionId=…）".to_string())?;
+    let v = app
+        .civitai
+        .get_json(&format!("{}/models/{id}", crate::civitai::API), &[])
+        .await
+        .map_err(|e| format!("查 C 站模型失敗：{e}"))?;
+    let ver = v["modelVersions"]
+        .as_array()
+        .and_then(|a| a.first())
+        .ok_or_else(|| "這個模型沒有版本可以下載（可能已下架）".to_string())?;
+    let vid = ver["id"].as_i64().ok_or_else(|| "C 站回來的資料怪怪的（沒有版本編號）".to_string())?;
+    let files = ver["files"].as_array().cloned().unwrap_or_default();
+    let pick = pick_civitai_file(&files, kind)
+        .ok_or_else(|| "這個版本沒有可下載的檔案".to_string())?;
+    let fid = pick["id"].as_i64();
+    Ok(match fid {
+        Some(f) if f > 0 => format!("https://civitai.com/api/download/models/{vid}?fileId={f}"),
+        _ => format!("https://civitai.com/api/download/models/{vid}"),
+    })
+}
+
+/// 從一個版本的多個檔案裡挑：主模型優先 bf16，其次 primary，最後第一個
+fn pick_civitai_file(files: &[Value], kind: &str) -> Option<Value> {
+    let ok: Vec<&Value> = files.iter().filter(|f| f["downloadUrl"].is_string()).collect();
+    if ok.is_empty() {
+        return None;
+    }
+    if kind == "model" {
+        if let Some(f) = ok.iter().find(|f| {
+            f["metadata"]["fp"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("bf16"))
+                && f["type"].as_str().is_none_or(|t| t != "Text Encoder" && t != "VAE")
+        }) {
+            return Some((*f).clone());
+        }
+    }
+    if let Some(f) = ok.iter().find(|f| f["primary"].as_bool() == Some(true)) {
+        return Some((*f).clone());
+    }
+    Some(ok[0].clone())
+}
+
 /// %E4%B8%AD → 中（網址、Content-Disposition 裡的檔名）
 fn pct_decode(s: &str) -> Option<String> {
     let b = s.as_bytes();
@@ -721,7 +774,15 @@ async fn fetch_to(id: u64, url: &str, dest: &Path, size: u64, sha256: Option<&st
 }
 
 pub async fn download(State(app): State<Shared>, Body(body): Body) -> ApiResult {
-    let url = download_url(body["url"].as_str().unwrap_or("")).map_err(bad)?;
+    let raw = body["url"].as_str().unwrap_or("");
+    let kind0 = body["kind"].as_str().unwrap_or("");
+    // 貼的是 C 站「模型頁」（/models/{模型編號}，沒有 modelVersionId）：先用 API 查出主要版本與檔案，
+    // 不能拿模型編號去 /api/download/models/…（那會 404）。
+    let url = match download_url(raw) {
+        Ok(u) => u,
+        Err(e) if e.contains("要選好版本") => resolve_civitai_page(&app, raw, kind0).await.map_err(bad)?,
+        Err(e) => return Err(bad(e)),
+    };
     let kind = body["kind"].as_str().unwrap_or("").to_string();
     let (id, already) = dl_begin(&url);
     if already {
@@ -973,6 +1034,28 @@ pub async fn fetch_listed(State(app): State<Shared>, Body(body): Body) -> ApiRes
 
 #[cfg(test)]
 mod tests {
+    /// 主模型多檔案時：bf16 優先（int8 是給小顯卡的），文字編碼器／VAE 不要挑
+    #[test]
+    fn pick_civitai_file_prefers_bf16_for_models() {
+        let files = json!([
+            {"id": 1, "type": "Diffusion Model", "primary": true, "metadata": {"fp": "int8"}, "downloadUrl": "u1"},
+            {"id": 2, "type": "Diffusion Model", "metadata": {"fp": "bf16"}, "downloadUrl": "u2"},
+            {"id": 3, "type": "Text Encoder", "metadata": {"fp": "bf16"}, "downloadUrl": "u3"}
+        ]);
+        let f = super::pick_civitai_file(files.as_array().unwrap(), "model").unwrap();
+        assert_eq!(f["id"], json!(2), "要挑 bf16 的主模型");
+        // LoRA：照 primary
+        let l = json!([
+            {"id": 9, "primary": false, "downloadUrl": "a"},
+            {"id": 10, "primary": true, "downloadUrl": "b"}
+        ]);
+        assert_eq!(super::pick_civitai_file(l.as_array().unwrap(), "lora").unwrap()["id"], json!(10));
+        // 沒有 primary 就第一個
+        let n = json!([{"id": 7, "downloadUrl": "x"}, {"id": 8, "downloadUrl": "y"}]);
+        assert_eq!(super::pick_civitai_file(n.as_array().unwrap(), "vae").unwrap()["id"], json!(7));
+    }
+
+
     use super::*;
 
     /// 模型自己的預設參數：只收白名單、數字在範圍內，不認得的欄位（提示詞、種子）不能寫進設定
