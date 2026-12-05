@@ -83,6 +83,10 @@ function load(initial = {}) {
     'const fastOn = () => false;  // gen.js 已移除這個舊開關（84c28c2 精簡 MOSS 子功能），這裡只留給 modelDefaults 的注入用',
     line('const accelOf ='),
     line('const accelCur ='),
+    // Qwen 2.1 的蒸餾 LoRA 對照表（2026-12-06）：modelDefaults 會照它決定步數、CFG
+    sliceBlock('const QWEN21_DISTILL =', '];'),
+    line('const distillOf ='),
+    line('const distillCur ='),
     grab('function isTurboModel('),
     line('const OFFICIAL_TURBO ='),
     grab('function isOfficialTurbo('),

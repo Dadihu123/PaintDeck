@@ -1081,7 +1081,7 @@ async fn fix_loaders(comfy: &Comfy, nodes: &mut Value) -> Result<(), ComfyError>
 }
 
 /// 只是加速、拿掉也照樣能跑的節點（MODEL 進、MODEL 出）：舊版 ComfyUI 沒有就拆掉，不讓整張圖報錯
-const OPTIONAL_MODEL_NODES: &[&str] = &["LazyCache"];
+const OPTIONAL_MODEL_NODES: &[&str] = &["LazyCache", "QwenImage21Cache"];
 
 async fn drop_missing_optional(comfy: &Comfy, nodes: &mut Value) {
     for cls in OPTIONAL_MODEL_NODES {

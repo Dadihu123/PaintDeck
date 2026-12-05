@@ -416,12 +416,18 @@ impl Layout {
 
 /// Qwen 2.1 Turbo（Noct Q Turbo 內建 Viggle v0.2.1）的 6 步排程，依尺寸位移
 pub fn turbo_sigmas(w: i64, h: i64, denoise: f64) -> String {
+    sigmas_from(&TURBO_T, w, h, denoise)
+}
+
+/// 蒸餾模型／LoRA 的排程：節點清單（未位移）→ 實際 sigma。位移公式跟 Viggle 作者的節點一致：
+/// mu = 0.5 + 0.4 * (tokens - 256) / 7936，tokens = (w/16) * (h/16)
+fn sigmas_from(nodes: &[f64], w: i64, h: i64, denoise: f64) -> String {
     let mu = 0.5 + 0.4 * ((w as f64 / 16.0) * (h as f64 / 16.0) - 256.0) / 7936.0;
     let ts: Vec<f64> = if denoise >= 0.999 {
-        TURBO_T.to_vec()
+        nodes.to_vec()
     } else {
         std::iter::once(denoise)
-            .chain(TURBO_T.iter().copied().filter(|t| *t < denoise))
+            .chain(nodes.iter().copied().filter(|t| *t < denoise))
             .collect()
     };
     let e = mu.exp();
@@ -431,6 +437,26 @@ pub fn turbo_sigmas(w: i64, h: i64, denoise: f64) -> String {
         .collect();
     parts.push("0.000000".into());
     parts.join(", ")
+}
+
+/// Viggle Turbo 的少步數版本：作者節點寫明「只砍高噪那一端，0.875／0.75／0.5／0.25 要留著」
+fn viggle_nodes(steps: usize) -> &'static [f64] {
+    match steps {
+        4 => &[1.0, 0.75, 0.5, 0.25][..],
+        5 => &[1.0, 0.875, 0.75, 0.5, 0.25][..],
+        _ => &TURBO_T[..],
+    }
+}
+
+/// params.sigmas 的排程種類 → 自訂 sigma 字串（沒有這個參數時走原本的兩條路，golden 不受影響）
+pub fn sigma_string(kind: &str, w: i64, h: i64, denoise: f64) -> String {
+    match kind {
+        "official8" => official_turbo_sigmas(denoise),
+        "viggle4" => sigmas_from(viggle_nodes(4), w, h, denoise),
+        "viggle5" => sigmas_from(viggle_nodes(5), w, h, denoise),
+        "viggle6" => sigmas_from(viggle_nodes(6), w, h, denoise),
+        _ => turbo_sigmas(w, h, denoise),
+    }
 }
 
 // ---------------------------------------------------------------- 節點圖
@@ -715,6 +741,17 @@ fn model_chain(g: &mut Graph, p: &Value, lll: Vec<Lllite>) -> Ref {
             }
         }
     }
+    // Qwen 2.1 的 KV 快取（comfy-core 0.36 起，實驗性節點）：改圖在記憶體吃緊時明顯加速、int8 把快取砍半而
+    // 精度幾乎不掉；參考工作流的每一組都掛著它。要不要接、用哪種精度由 params.qwen_cache 決定（沒帶＝不接，
+    // golden 圖不受影響）；ComfyUI 太舊沒有這個節點時，送出前 comfy::drop_missing_optional 會拆掉。
+    if g.family == "qwen21" {
+        if let Some(qc) = p.get("qwen_cache").filter(|v| v.is_object()) {
+            m = g.add(
+                "QwenImage21Cache",
+                json!({"model": m, "device": s(qc.get("device"), "auto"), "dtype": s(qc.get("dtype"), "default")}),
+            );
+        }
+    }
     m
 }
 
@@ -945,7 +982,9 @@ fn sample(
 ) -> Ref {
     let model_name = s(p.get("model"), "").to_lowercase();
     let official = g.family == "qwen21" && is_official_qwen21_turbo(p);
-    if official || (g.family == "qwen21" && model_name.contains("turbo")) {
+    // 2026-12-06：掛蒸餾 LoRA（4／5／6／8 步）時由前端指定排程（params.sigmas），不再只認檔名有 turbo 的模型
+    let kind = p.get("sigmas").and_then(Value::as_str).filter(|k| !k.is_empty() && *k != "none");
+    if official || (g.family == "qwen21" && (model_name.contains("turbo") || kind.is_some())) {
         // 蒸餾模型對排程很敏感：官方 Turbo 用官方的 8 步，Noct Q Turbo（Viggle）用作者的 ManualSigmas
         let guider = g.add(
             "CFGGuider",
@@ -956,10 +995,13 @@ fn sample(
             "KSamplerSelect",
             json!({"sampler_name": raw(p, "sampler", json!("euler"))}),
         );
-        let sigmas = g.add(
-            "ManualSigmas",
-            json!({"sigmas": if official { official_turbo_sigmas(denoise) } else { turbo_sigmas(size.0, size.1, denoise) }}),
-        );
+        // 有 params.sigmas 就照它；沒有＝原本的行為（官方 Turbo 用官方排程、turbo 模型用 Viggle 6 步）
+        let sig = match kind {
+            Some(k) => sigma_string(k, size.0, size.1, denoise),
+            None if official => official_turbo_sigmas(denoise),
+            None => turbo_sigmas(size.0, size.1, denoise),
+        };
+        let sigmas = g.add("ManualSigmas", json!({"sigmas": sig}));
         return g.add("SamplerCustomAdvanced", json!({"noise": noise, "guider": guider, "sampler": sampler, "sigmas": sigmas, "latent_image": latent}));
     }
     let st = if truthy(steps) {
@@ -1584,11 +1626,17 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
                 .get("inpaint")
                 .filter(|v| truthy(Some(v)))
                 .unwrap_or(&empty);
+            // 取樣邊長要對齊：Qwen 2.1／MiniMax H3 Image 是 32（前端送 params.align＝32），其他家族照舊 8
+            let align = i(p.get("align"), 0).clamp(0, 64);
+            let grid = if align > 1 { align } else { 8 };
             let (orig, full_mask, orig_unpadded);
             if outpaint {
                 let op = p.get("outpaint").filter(|v| v.is_object()).unwrap_or(&empty);
-                // 節點要 8 的倍數：往上取
-                let side = |k: &str| (i(op.get(k), 0).clamp(0, 2048) + 7) / 8 * 8;
+                // 節點要 8 的倍數：往上取（Qwen 2.1 對到 32，補完邊的畫布才落在同一個格子裡）
+                let side = |k: &str| {
+                    let v = i(op.get(k), 0).clamp(0, 2048);
+                    (v + grid - 1) / grid * grid
+                };
                 let (l, t, r, b) = (side("left"), side("top"), side("right"), side("bottom"));
                 if l + t + r + b == 0 {
                     return err("擴圖：至少要選一邊往外擴");
@@ -1619,10 +1667,24 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
                 let Some(bb) = mask_bbox(&inp(&mask_name))? else {
                     return err("遮罩是空的，請先在圖上塗出要重繪的區域");
                 };
-                let pad = i(ip.get("padding"), 64).clamp(0, 1024);
-                let (x0, y0) = ((bb.0 - pad).max(0), (bb.1 - pad).max(0));
-                let (x1, y1) = (ow.min(bb.2 + pad), oh.min(bb.3 + pad));
-                (rx, ry, rw, rh) = (x0, y0, x1 - x0, y1 - y0);
+                let pad0 = i(ip.get("padding"), 64).clamp(0, 1024);
+                // 周圍參考範圍：固定像素之外還可以用倍率（params.inpaint.context，預設 1）往外撐。
+                // 參考工作流的 InpaintCropImproved 就是「context 擴張＋最低解析度」：大遮罩需要更多上下文，接縫才順。
+                let ctx = f(ip.get("context"), 1.0).clamp(1.0, 4.0);
+                let span = (bb.2 - bb.0).max(bb.3 - bb.1);
+                let pad = pad0
+                    .max(((span as f64) * (ctx - 1.0) / 2.0).round() as i64)
+                    .clamp(0, 2048);
+                let (mut x0, mut y0) = ((bb.0 - pad).max(0), (bb.1 - pad).max(0));
+                let (mut x1, mut y1) = (ow.min(bb.2 + pad), oh.min(bb.3 + pad));
+                // 裁切框對齊（Qwen 2.1 是 32）：縮回原座標時不會差半格，遮罩外一個像素都不動
+                if align > 1 {
+                    x0 = x0 / align * align;
+                    y0 = y0 / align * align;
+                    x1 = ((x1 + align - 1) / align * align).min(ow);
+                    y1 = ((y1 + align - 1) / align * align).min(oh);
+                }
+                (rx, ry, rw, rh) = (x0, y0, (x1 - x0).max(1), (y1 - y0).max(1));
                 region = g.add(
                     "ImageCrop",
                     json!({"image": orig, "width": rw, "height": rh, "x": rx, "y": ry}),
@@ -1638,7 +1700,19 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
                 region = orig.clone();
                 rmask = full_mask.clone();
             }
-            let (w0, h0) = fit_pixels(rw, rh, f(ip.get("pixels"), 1024.0 * 1024.0).clamp(256.0 * 256.0, 4096.0 * 4096.0), step);
+            // 重繪邊長：參考工作流把裁切區固定縮到 768（32 對齊）再畫，小遮罩也能畫出細節；沒指定 side 就走
+            // 原本的總像素預算（1MP）
+            let side_px = i(ip.get("side"), 0);
+            let (w0, h0) = if side_px > 0 {
+                let side_px = side_px.clamp(256, 2048);
+                let sc = side_px as f64 / rw.max(rh).max(1) as f64;
+                (
+                    snap(rw as f64 * sc, grid.max(step), 64),
+                    snap(rh as f64 * sc, grid.max(step), 64),
+                )
+            } else {
+                fit_pixels(rw, rh, f(ip.get("pixels"), 1024.0 * 1024.0).clamp(256.0 * 256.0, 4096.0 * 4096.0), step)
+            };
             let work = g.scale(&region, w0, h0, "disabled", "lanczos");
             let mut wmask = g.mask_scale(&rmask, w0, h0);
             let grow = i(ip.get("grow"), 8);
@@ -1689,7 +1763,15 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
                 // Qwen 2.1：整塊區域當參考圖，重繪處才接得上周圍（擴圖時它會照參考圖把灰邊畫出來：補一句叫它延伸場景）
                 let (pos, neg) = if q {
                     let qp = if outpaint { format!("{OUTPAINT_HINT} {prompt}") } else { prompt.clone() };
-                    let (a, b, _) = g.qtext(&qp, &negative, std::slice::from_ref(&work));
+                    // 把遮罩畫成灰半透明疊上去，當第一張參考圖（參考工作流的「是否遮擋圖像」開關）：
+                    // Qwen 是 VLM，看得見要補哪裡才聽得懂「補這裡」；params.inpaint.show_mask 開啟才接
+                    let seen = if truthy(ip.get("show_mask")) {
+                        let mi = g.add("MaskToImage", json!({"mask": wmask}));
+                        g.add("ImageBlend", json!({"image1": work, "image2": mi, "blend_factor": 0.5, "blend_mode": "normal"}))
+                    } else {
+                        work.clone()
+                    };
+                    let (a, b, _) = g.qtext(&qp, &negative, std::slice::from_ref(&seen));
                     (a, b)
                 } else {
                     let pos = g.text(&prompt);
@@ -1723,7 +1805,17 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
                 rmask.clone()
             };
             let cmask = g.mask_blur(&cmask, i(ip.get("blur"), 12));
-            img = g.add("ImageCompositeMasked", json!({"destination": orig, "source": out, "x": rx, "y": ry, "resize_source": false, "mask": cmask}));
+            // 貼回：預設走自家的 AnimaMaskStitch（遮罩外一個像素都不動＋用遮罩外那一圈把偏色拉回來，
+            // 參考工作流的 InpaintStitchImproved＋imageColorMatch 就是這件事；LoRA 改色調時接縫才不會露餡）。
+            // 沒帶 params.inpaint.color_match 就照舊用核心節點 ImageCompositeMasked（golden 圖不受影響）
+            img = if ip.get("color_match").is_some_and(|v| truthy(Some(v))) {
+                g.add(
+                    "AnimaMaskStitch",
+                    json!({"image": orig, "fixed": out, "mask": cmask, "x": rx, "y": ry, "color_match": true}),
+                )
+            } else {
+                g.add("ImageCompositeMasked", json!({"destination": orig, "source": out, "x": rx, "y": ry, "resize_source": false, "mask": cmask}))
+            };
             (w, h) = (ow, oh);
         }
         "multiref" if fam == "anima" => {
@@ -2199,6 +2291,21 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 蒸餾排程（2026-12-06）：4／5／6 步只是砍掉 6 步的高噪那一端；6 步必須跟原本的 turbo_sigmas 一字不差
+    #[test]
+    fn distill_sigma_tables() {
+        assert_eq!(sigma_string("viggle6", 832, 1216, 0.6), turbo_sigmas(832, 1216, 0.6));
+        assert_eq!(sigma_string("viggle6", 1024, 1024, 1.0).split(", ").count(), 7); // 6 個節點＋終點 0
+        assert_eq!(sigma_string("viggle5", 1024, 1024, 1.0).split(", ").count(), 6);
+        assert_eq!(sigma_string("viggle4", 1024, 1024, 1.0).split(", ").count(), 5);
+        assert_eq!(sigma_string("official8", 1024, 1024, 1.0), official_turbo_sigmas(1.0));
+        // 少步數只砍高噪端：終點一定要是 0，倒數第二個不能是 0
+        let s4 = sigma_string("viggle4", 1024, 1024, 1.0);
+        let v4: Vec<&str> = s4.split(", ").collect();
+        assert_eq!(v4.len(), 5);
+        assert!(v4[3] != "0.000000" && v4[4] == "0.000000");
+    }
 
     #[test]
     fn moss_txt2img_graph() {

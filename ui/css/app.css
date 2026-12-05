@@ -1003,6 +1003,10 @@ input.flip-in.go { animation: flipit .28s ease-in-out; }
 .mask-stage { position: relative; flex: 1; overflow: hidden; display: grid; place-items: center; cursor: none; touch-action: none; }
 .mask-stage canvas { position: absolute; }
 #maskDraw { opacity: .55; }
+/* 邊緣預覽：把「遮罩擴張」「邊緣柔化」算進去的實際貼回範圍（橙色），畫在遮罩下面一層 */
+#maskEdgeCv { pointer-events: none; opacity: .85; }
+#maskSoft { width: 110px; }
+#maskZoomInfo { white-space: nowrap; }
 .cursor { position: absolute; border: 1.5px solid #fff; border-radius: 50%; pointer-events: none; mix-blend-mode: difference; transform: translate(-50%, -50%); }
 .cmp-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--viewer); cursor: ew-resize; touch-action: none; user-select: none; }
 .cmp-stage img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }

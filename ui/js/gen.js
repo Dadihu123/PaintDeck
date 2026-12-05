@@ -184,7 +184,7 @@ let assetDrawer = null;  // 提示詞上面的資產抽屜（assetdrawer.js）
 // 滑桿 ↔ 數值顯示的對照（init 和 applyForm 都要用，所以放模組層級）
 const FADER_OUTS = [["denoise", "denoiseOut"], ["ipGrow", "ipGrowOut"], ["ipBlur", "ipBlurOut"], ["ipPad", "ipPadOut"], ["upDenoise", "upDenoiseOut"],
     ["hiresScale", "hiresScaleOut"], ["hiresDenoise", "hiresDenoiseOut"], ["ctrlStr", "ctrlStrOut"], ["ctrlEnd", "ctrlEndOut"], ["stripDenoise", "stripDenoiseOut"],
-    ["opFeather", "opFeatherOut"], ["detailDenoise", "detailDenoiseOut"], ["ipSoft", "ipSoftOut"], ["fdDenoise", "fdDenoiseOut"]];
+    ["opFeather", "opFeatherOut"], ["detailDenoise", "detailDenoiseOut"], ["ipSoft", "ipSoftOut"], ["ipCtx", "ipCtxOut"], ["fdDenoise", "fdDenoiseOut"]];
 
 // 任何未攔截的錯誤都要跳出來：以前這裡出錯是「靜默失敗」，只看得到部分欄位有變
 const shownErrors = new Set();
@@ -227,6 +227,9 @@ export function init() {
   for (const [label, w, h] of SIZES) chips.append(el("button", { class: "chip", "data-w": w, "data-h": h, onclick: () => { F("width").value = w; F("height").value = h; syncSize(); save(); } }, label));
   F("swapWH").onclick = () => { [F("width").value, F("height").value] = [F("height").value, F("width").value]; syncSize(); save(); };
   ["width", "height"].forEach((id) => F(id).addEventListener("input", syncSize));
+  // 手打或按上下鍵跳掉的寬高：對齊家族步進（Qwen 2.1／MiniMax 是 32），畫面上的數字就是送出去的數字
+  ["width", "height"].forEach((id) => F(id).addEventListener("change", () => { snapSizes(); save(); }));
+  for (const id of OP_SIDES) F(id).addEventListener("change", () => { snapOutpaint(); save(); });
   F("autoSize").onchange = () => { syncSize(); save(); };
   F("fdOn").onchange = () => { F("fdRow").hidden = !F("fdOn").checked; save(); };
   F("longEdgeGo").onclick = longEdgeApply;
@@ -344,6 +347,11 @@ export function init() {
   F("mossA2R").onchange = (e) => setMossA2R(e.target.value);
   $$("#mossSubSeg button").forEach((b) => { b.onclick = () => setMossSub(b.dataset.moss); });
   F("mossEditFmt").onchange = () => { familyUI(); save(); };
+  // Qwen 2.1：蒸餾 LoRA 選單、一致性 LoRA（步數／CFG 跟著 LoRA 走）
+  F("qwen21Distill").onchange = (e) => setQwen21Distill(e.target.value);
+  F("qwen21Consist").onchange = (e) => setQwen21Consist(e.target.checked);
+  F("qwen21ActGo").onclick = () => setQwen21Act(F("qwen21Act").value);
+  F("qwen21Cache").onchange = () => save();
   F("ipMethod").onchange = () => { F("denoise").value = F("ipMethod").value === "lllite" ? 1 : 0.75; F("denoiseOut").textContent = F("denoise").value; save(); };
   F("ipArea").onchange = () => { F("ipPadRow").hidden = F("ipArea").value !== "masked"; save(); };
   F("upRefine").onchange = () => { F("upRefineRow").hidden = !F("upRefine").checked; save(); };
@@ -1044,6 +1052,135 @@ function syncAccel() {
   if (info) info.textContent = cur ? `已掛 ${cur.steps} 步${cur.cfg ? `、CFG ${cur.cfg}` : ""}` : "";
 }
 
+// ---------------------------------------------------------------- Qwen 2.1 編輯品質（2026-12-06）
+// 照參考工作流「Qwen-image21-功能流(高分局部编辑&扩图)」與「Viggle Turbo 6 步」的做法，能對上的就照它：
+//   1) 蒸餾 LoRA 有它自己的步數與 CFG（官方 8 步、p_qwen 8／5 步、Viggle 4／6 步）——選錯步數等於白掛
+//   2) 一致性 LoRA（无位移／consistency）＝只改提示詞講到的地方，其餘像素不動（他們叫「零位移」）
+//   3) 取樣尺寸一律 32 的倍數：他們用 SimpleMath+ 的 round(a/32)*32 就是這個原因，不是 32 倍數效果明顯變差
+// 排程（自訂 sigma）要 graphs.rs 支援才切得過去，這裡先把步數、CFG、LoRA 三件事對齊
+const QWEN21_DISTILL = [
+  { id: "official8", label: "官方 Turbo LoRA（8 步）", steps: 8, cfg: 1, sigmas: "official8", re: /qwen_image_2[._]1_turbo/i },
+  { id: "p8", label: "p_qwen 8 步（r128）", steps: 8, cfg: 1, sigmas: "official8", re: /p_qwen_image_2[._]1_8step/i },
+  { id: "p5", label: "p_qwen 5 步", steps: 5, cfg: 1, sigmas: "viggle5", re: /p_qwen_image_2[._]1_5step/i },
+  { id: "viggle4", label: "Viggle Turbo 4 步（r64）", steps: 4, cfg: 1, sigmas: "viggle4", re: /viggle[^\\/]*4step|4step[^\\/]*viggle/i },
+  { id: "viggle6", label: "Viggle Turbo 6 步（r128／v0.3）", steps: 6, cfg: 1, sigmas: "viggle6", re: /viggle[-_ ]?turbo/i },
+];
+
+// 指令範本（2026-12-06）：照參考工作流 Note 的「LoRA×觸發詞」對照表一字不動抄過來。
+// 選一個動作＝掛上對應的 LoRA（有裝才掛）＋把作者的觸發詞寫進提示詞，換頭／換身要兩張參考圖。
+const QWEN21_ACTS = [
+  { id: "head", label: "換頭（要兩張圖）", lora: /bfs_head|head_swap/i, file: "qwen21\\bfs_head_v1.1_qwen_2.1.safetensors",
+    prompt: "head_swap: start with <image1> as the base image, keeping its lighting, environment, and background. remove the head from <image1> completely and replace it with the head from <image2>, strictly preserving the hair, eye color, nose structure from <image2>. copy the direction of the eye, head rotation, micro expressions from <image1>, high quality, sharp details, 4k" },
+  { id: "body", label: "換身（要兩張圖）", lora: /bfs_body|body_swap/i, file: "qwen21\\bfs_body_swap_v1.0_qwen_2.1.safetensors",
+    prompt: "body_swap: start with <image1> as the base image, keeping its lighting, environment, and background. replace the body from <image1> with the body from <image2>, strictly preserving the clothing, body shape and proportions from <image2>. strictly replicate the exact pose, arm positions, leg positions, hand gestures, head rotation, eye direction and micro expressions from <image1>" },
+  { id: "outpaint", label: "擴圖（outpaint）", lora: /outpaint/i, file: "qwen21\\qwen-image-2.1-outpaint-v2.safetensors",
+    prompt: "Outpaint the image: replace the solid gray areas with a seamless continuation of the scene, keeping the existing picture unchanged." },
+  { id: "watermark", label: "去水印", lora: /watermark/i, file: "qwen21\\watermark_remover_v2_qwen.safetensors", prompt: "Remove the watermarks" },
+  { id: "fusion", label: "融圖", lora: /fusion/i, file: "qwen21\\Fusion_2000.safetensors", prompt: "Blend the object into the image seamlessly" },
+  { id: "a2r", label: "任轉真（照片）", lora: /a2real|anything2real|morereal/i, file: "qwen21\\a2real_qwen_image21_lora_v1.safetensors",
+    prompt: "Convert this illustration into a real photograph. Keep the same pose, framing, expression, eye color, outfit, and text." },
+  { id: "a2anime", label: "任轉漫", lora: /2anime/i, file: "qwen21\\Nick_2anime_QwenImage2.1.safetensors", prompt: "2anime" },
+];
+const distillOf = (name) => QWEN21_DISTILL.find((d) => d.re.test(name || ""));
+const distillCur = () => QWEN21_DISTILL.find((d) => S.loras.some((l) => l.enabled && distillOf(l.name) === d));
+// 一致性／零位移 LoRA：檔名各家寫法不同（Qwen21-无位移一致性consistency、qwen-image-2.1-consistency…）
+const CONSIST_RE = /consisten|一致|无位移|無位移/i;
+const consistOf = (name) => CONSIST_RE.test(name || "");
+const consistLoraOf = () => (app.state?.models?.loras || []).find((x) => consistOf(x.name)) || null;
+
+/** 選一檔蒸餾 LoRA（""＝不用）：先清掉其他檔，再掛這一檔並改步數／CFG */
+function setQwen21Distill(id) {
+  const item = QWEN21_DISTILL.find((d) => d.id === id) || null;
+  S.loras = S.loras.filter((x) => !distillOf(x.name));
+  if (!item) {
+    // 關掉＝回到這個模型該有的預設（25 步／CFG 3；模型自己就是 turbo 時會是 6／8 步）
+    modelDefaults(false);
+    renderLoras(); paintQwen21(); save();
+    return;
+  }
+  const l = (app.state?.models?.loras || []).find((x) => item.re.test(x.name));
+  if (!l) {
+    // 這台沒裝：選單退回原本那檔，講清楚要放哪裡
+    F("qwen21Distill").value = "";
+    return toast(`這台沒有「${item.label}」：把檔案放進 ComfyUI 的 models\\loras\\qwen21 之後按「重新整理」`, "err");
+  }
+  S.loras.push({ name: l.name, strength: 1, enabled: true, title: l.title, min: l.min, max: l.max, slider: l.slider });
+  F("steps").value = item.steps;
+  F("cfg").value = item.cfg;
+  pick("sampler", "euler"); pick("scheduler", "simple");
+  renderLoras(); modelHint(); save();
+}
+
+/** 一致性 LoRA 開／關（只有一顆，強度 1） */
+function setQwen21Consist(on) {
+  S.loras = S.loras.filter((x) => !consistOf(x.name));
+  if (on) {
+    const l = consistLoraOf();
+    if (!l) {
+      F("qwen21Consist").checked = false;
+      return toast("這台沒有一致性 LoRA：把檔名含 consistency 的 LoRA 放進 models\\loras\\qwen21 再試", "err");
+    }
+    S.loras.push({ name: l.name, strength: 1, enabled: true, title: l.title, min: l.min, max: l.max, slider: l.slider });
+  }
+  renderLoras(); paintQwen21(); save();
+}
+
+/** 指令範本：掛上對應的 LoRA（有裝才掛）＋把參考工作流作者的觸發詞寫進提示詞 */
+function setQwen21Act(id) {
+  if (!id) return;
+  const act = QWEN21_ACTS.find((a) => a.id === id);
+  if (!act) return;
+  const l = (app.state?.models?.loras || []).find((x) => act.lora.test(x.name));
+  if (l) {
+    const have = S.loras.find((x) => x.name === l.name);
+    if (have) Object.assign(have, { enabled: true, strength: 1 });
+    else S.loras.push({ name: l.name, strength: 1, enabled: true, title: l.title, min: l.min, max: l.max, slider: l.slider });
+    renderLoras();
+  }
+  F("prompt").value = act.prompt;
+  save();
+  renderTrig();
+  const two = /head|body/.test(act.id);
+  toast(l
+    ? `${act.label}：已掛「${l.name.split(/[\\/]/).pop()}」並寫好觸發詞${two ? "（要兩張參考圖：image1 底圖、image2 來源）" : ""}`
+    : `${act.label}：這台沒有這顆 LoRA（${act.file}），觸發詞已寫好，掛上 LoRA 才會有效`, l ? "ok" : "err");
+}
+
+/** Qwen 2.1 專屬那幾列：蒸餾 LoRA 選單、一致性 LoRA、32 對齊與 CFG 1 的說明（其他家族整組藏起來） */
+function paintQwen21() {
+  const rowD = F("qwen21DistillRow"), rowC = F("qwen21ConsistRow"), note = F("qwen21Note");
+  if (!rowD) return;
+  const q = fam() === "qwen21";
+  rowD.hidden = !q;
+  rowC.hidden = !q;
+  note.hidden = !q;
+  if (!q) return;
+  const have = (d) => (app.state?.models?.loras || []).some((x) => d.re.test(x.name));
+  const cur = distillCur();
+  const sel = F("qwen21Distill");
+  sel.replaceChildren(el("option", { value: "" }, "不使用（25 步、品質優先）"),
+    ...QWEN21_DISTILL.filter((d) => have(d) || d === cur).map((d) => el("option", { value: d.id }, d.label + (have(d) ? "" : "（未安裝）"))));
+  sel.value = cur ? cur.id : "";
+  F("qwen21DistillInfo").textContent = cur ? `已掛 ${cur.steps} 步、CFG ${cur.cfg}` : "";
+  const cl = consistLoraOf();
+  F("qwen21Consist").checked = S.loras.some((l) => l.enabled && consistOf(l.name));
+  F("qwen21Consist").disabled = !cl;
+  const bits = ["尺寸一律對齊 32 的倍數（不是 32 的倍數，Qwen 2.1 的效果明顯變差）"];
+  if (+F("cfg").value <= 1) bits.push("CFG 1：負面提示詞不會生效（ComfyUI 直接跳過負面那一路），換來約兩倍速度");
+  if (!cl) bits.push("想要「只改指令動到的地方」，把檔名含 consistency 的一致性 LoRA 放進 models\\loras\\qwen21");
+  note.textContent = bits.join("｜");
+  // 指令範本：只列這台真的裝得到的（換頭／換身／擴圖／去水印／融圖／任轉真／任轉漫）
+  const actSel = F("qwen21Act");
+  if (actSel) {
+    const acts = QWEN21_ACTS.filter((a) => (app.state?.models?.loras || []).some((x) => a.lora.test(x.name)));
+    actSel.replaceChildren(el("option", { value: "" }, acts.length ? "（選一個動作）" : "（這台沒有換頭／換身／擴圖的 LoRA）"),
+      ...acts.map((a) => el("option", { value: a.id }, a.label)));
+    actSel.value = "";
+    F("qwen21ActRow").hidden = !q;
+    F("qwen21CacheRow").hidden = !q;
+  }
+}
+
 // 換模型：負面詞若還是某個模型的預設值，就換成新模型的預設（自己改過的不動）；換家族時圖生圖重繪幅度也換成建議值
 // ---------------------------------------------------------------- 原圖／結果對照滑桿
 /** 設定分割線位置（0–100） */
@@ -1125,6 +1262,7 @@ function familySwitch() {
   if ((S.family && S.family !== f) || wfChanged) renderLoras();
   if (S.family !== f) {
     if (f === "mmimage") { mmDimensions(); mmDefaultPe(); }
+    snapSizes();   // Qwen 2.1 是 32 步進，換家族把手打過的尺寸一起對齊
     syncSize();
     if (refs.isMultiFamily(f) && refs.get().length > refs.maxRefs(f)) toast(`目前有 ${refs.get().length} 張參考圖，新家族最多 ${refs.maxRefs(f)} 張，請先移除多出的圖。`, "err");
     else if (!refs.isMultiFamily(f) && refs.get().length > 1) toast("目前模型只吃第 1 張主圖，其餘參考圖會先保留（切回 Qwen 2.1／MiniMax 可用全部）");
@@ -1260,7 +1398,13 @@ function modelDefaults(useSaved = true) {
     pick("sampler", "euler"); pick("scheduler", a ? "simple" : "sgm_uniform");
   }
   // 切過 MOSS（sgm_uniform）、SDXL（euler_ancestral）再切回來，取樣器和排程也要回家族預設（對照 api_agent_tools.rs 的 family_defaults；PR #2，SuperBird007）
-  else if (fam() === "qwen21") { F("steps").value = isOfficialTurbo() ? 8 : isTurboModel() ? 6 : 25; F("cfg").value = isOfficialTurbo() || isTurboModel() ? 1 : 3; pick("sampler", "euler"); pick("scheduler", "simple"); }
+  else if (fam() === "qwen21") {
+    // 蒸餾 LoRA（4／5／6／8 步）在的話步數、CFG 跟著它走；模型自己就是 turbo 的照舊 6／8 步
+    const d = distillCur();
+    F("steps").value = isOfficialTurbo() ? 8 : isTurboModel() ? 6 : d ? d.steps : 25;
+    F("cfg").value = isOfficialTurbo() || isTurboModel() || d ? 1 : 3;
+    pick("sampler", "euler"); pick("scheduler", "simple");
+  }
   // Krea 2 Turbo：ComfyUI 內建範本 8 步、CFG 1、euler＋simple。Raw（沒蒸餾）沒有官方建議值：先給一般 DiT 的 30 步、CFG 4
   else if (fam() === "mmimage") { F("steps").value = 6; F("cfg").value = 1; pick("sampler", "euler"); pick("scheduler", "simple"); }
   else if (fam() === "krea2") { F("steps").value = isTurboModel() ? 8 : 30; F("cfg").value = isTurboModel() ? 1 : 4; pick("sampler", "euler"); pick("scheduler", "simple"); }
@@ -1299,6 +1443,7 @@ function modelHint() {
     : "Qwen 2.1 Turbo 固定用作者的 6 步排程（依尺寸自動計算），步數和排程改了不會生效；取樣器、CFG 仍然有作用。";
   else if (wfLock) F("samplerLock").textContent = "工作流的步數、CFG、取樣器、排程照工作流本身，在上面的「工作流參數」改；勾「用生成頁的步數、CFG、取樣器」才會用這裡的。";
   F("mossAccelRow").hidden = fam() !== "moss";
+  paintQwen21();
   if (fam() === "moss") syncAccel();
   F("mossDebandRow").hidden = fam() !== "moss" || !/sft/i.test(F("model").value || "");
   F("mossDeband").checked = debandOn();
@@ -1588,8 +1733,9 @@ const opVals = () => Object.fromEntries(OP_SIDES.map((id) => [id, Math.max(0, Ma
 function opQuick(kind) {
   const w = S.init?.width, h = S.init?.height;
   if (!w && kind !== "clear") return toast("先放一張輸入圖", "err");
-  const r8 = (v) => Math.ceil(Math.max(0, v) / 8) * 8;
-  const set = (t, b, l, r) => { [F("opTop").value, F("opBottom").value, F("opLeft").value, F("opRight").value] = [t, b, l, r].map(r8); };
+  const st = geoStep();
+  const rnd = (v) => Math.ceil(Math.max(0, v) / st) * st;
+  const set = (t, b, l, r) => { [F("opTop").value, F("opBottom").value, F("opLeft").value, F("opRight").value] = [t, b, l, r].map(rnd); };
   if (kind === "clear") set(0, 0, 0, 0);
   else if (kind === "all") set(h / 4, h / 4, w / 4, w / 4);
   else if (kind === "wide") set(0, 0, w / 4, w / 4);
@@ -1616,6 +1762,33 @@ function opPreview() {
   Object.assign(o.style, { left: `${(100 * v.opLeft) / W}%`, top: `${(100 * v.opTop) / H}%`, width: `${(100 * w) / W}%`, height: `${(100 * h) / H}%`,
     backgroundImage: `url("/input/${encodeURIComponent(S.init.name)}")` });
   F("opInfo").textContent = W * H > 4096 * 4096 ? "太大了（上限 4096×4096）" : `${w}×${h} → ${W}×${H}`;
+}
+
+/** 這個家族的尺寸步進：Qwen 2.1／MiniMax H3 Image 一律 32（不是 32 的倍數，畫出來明顯變差：參考工作流用SimpleMath+ round(a/32)*32 就是這個原因），其他 16 */
+const geoStep = () => (fam() === "qwen21" || fam() === "mmimage" ? 32 : 16);
+
+/** 寬高對齊家族步進：畫面上寫的尺寸＝實際送出去的尺寸（以前手打 1000，後端會默默改成 992） */
+function snapSizes() {
+  const st = geoStep();
+  for (const id of ["width", "height"]) {
+    const e = F(id);
+    e.step = String(st);
+    const v = Math.min(2048, Math.max(st * 8, Math.round((+e.value || st * 32) / st) * st));
+    if (+e.value !== v) e.value = v;
+  }
+  syncSize();
+}
+
+/** 擴圖四邊也對齊家族步進（Qwen 2.1 對到 32）：補完邊的畫布留在同一個格子裡，貼回時才不會差半格 */
+function snapOutpaint() {
+  const st = geoStep();
+  for (const id of OP_SIDES) {
+    const e = F(id);
+    e.step = String(st);
+    const v = Math.min(2048, Math.round(Math.max(0, +e.value || 0) / st) * st);
+    if (+e.value !== v) e.value = v;
+  }
+  opPreview();
 }
 
 function syncSize() {
@@ -2005,17 +2178,28 @@ export function collectParams() {
     }
   }
   if (em === "img2img") { p.denoise = num("denoise"); p.size_mode = F("autoSize").checked ? "auto" : "fixed"; p.pixels = fam() === "anima" ? 1024 * 1536 : fam() === "mmimage" ? MM_AUTO_PIXELS.single : 1024 * 1024; }
+  // Qwen 2.1／MiniMax：尺寸一律對齊 32（後端拿它對齊擴圖四邊與裁切框，貼回時不會差半格）
+  if (fam() === "qwen21" || fam() === "mmimage") p.align = 32;
+  if (fam() === "qwen21") {
+    const d = distillCur();
+    if (d) p.sigmas = d.sigmas;                    // 蒸餾 LoRA 的排程交給後端用 ManualSigmas 算
+    const cv = F("qwen21Cache").value || "off";
+    if (cv !== "off") { const [device, dtype] = cv.split("|"); p.qwen_cache = { device, dtype }; }
+  }
   if (S.mode === "inpaint") {
     p.denoise = num("denoise"); p.mask = S.mask?.name;
     // 軟邊重繪：>0 才開 DifferentialDiffusion，數值就是它的 strength（遮罩灰階當重繪強度）
     const soft = +F("ipSoft").value;
     p.inpaint = { method: F("ipMethod").value, area: F("ipArea").value, grow: +F("ipGrow").value, blur: +F("ipBlur").value,
-      padding: +F("ipPad").value, soft: soft > 0, soft_strength: Math.max(0.01, soft / 100) };
+      padding: +F("ipPad").value, soft: soft > 0, soft_strength: Math.max(0.01, soft / 100),
+      // 高分局部編輯：固定重繪邊長、裁切框往外撐的倍率、貼回色彩對齊、把遮罩畫給模型看
+      side: +F("ipSide").value, context: +F("ipCtx").value,
+      color_match: F("ipColor").checked, show_mask: F("ipShowMask").checked };
   }
   if (S.mode === "outpaint") {
     const v = opVals();
     p.outpaint = { top: v.opTop, bottom: v.opBottom, left: v.opLeft, right: v.opRight, feather: num("opFeather") };
-    p.inpaint = { grow: 8, blur: 16 };
+    p.inpaint = { grow: 8, blur: 16, side: +F("ipSide").value, color_match: F("ipColor").checked };
   }
   if (S.mode === "upscale") p.upscale = { upscaler: F("upModel").value, scale: +F("upScale").value, refine: F("upRefine").checked, denoise: num("upDenoise") };
   if (S.mode === "strip") p.strip = { target: F("stripTarget").value, keep: F("stripKeep").value, refine: F("stripRefine").checked,
@@ -2062,6 +2246,7 @@ const FORM_IDS = ["mmRatio", "mmMp", "mmTiled", "mmTe", "mmPe", "prompt", "negat
   "hiresOn", "hiresScale", "hiresDenoise", "hiresUpscaler", "ctrlOn", "ctrlType", "ctrlPre", "ctrlStr", "ctrlEnd", "ctrlInvert", "ctrlMossDepth", "ctrlMossColor", "mossTe", "model", "steps", "cfg", "sampler", "scheduler", "turboLora", "seed", "count", "refPixels",
   "stripEngine", "stripTarget", "stripKeep", "stripRefine", "stripDenoise", "stripMerge", "stripExtra", "stripTags", "sheetEngine", "sheetReq",
   "opTop", "opBottom", "opLeft", "opRight", "opFeather", "autoDetail", "detailDenoise", "batchLines",
+  "ipSide", "ipCtx", "ipColor", "ipShowMask", "qwen21Cache", "qwen21Act",
   "ipSoft", "fdOn", "fdMax", "fdDenoise", "longEdge", "mossEditFmt", "mossEdit"];
 
 // 網頁剛打開時，模型、取樣器這些下拉選單還沒有選項（要等 onState 讀到清單）。
@@ -2121,7 +2306,8 @@ function renderLocked() {
 function restore() {
   const d = {
     prompt: "masterpiece, best quality, safe, 1girl, solo, ", width: 1024, height: 1536, autoSize: true, denoise: 0.6,
-    ipMethod: "lllite", ipArea: "full", ipGrow: 8, ipBlur: 12, ipPad: 64, ipSoft: 100, upScale: "2", upDenoise: 0.3,
+    ipMethod: "lllite", ipArea: "full", ipGrow: 8, ipBlur: 12, ipPad: 64, ipSoft: 100,
+    ipSide: "1024", ipCtx: 1.25, ipColor: true, ipShowMask: false, qwen21Cache: "auto|default", qwen21Act: "", upScale: "2", upDenoise: 0.3,
     fdOn: false, fdMax: "2", fdDenoise: 0.45, longEdge: 1280,
     hiresScale: 1.5, hiresDenoise: 0.4, ctrlType: "any", ctrlPre: "canny", ctrlStr: 1, ctrlEnd: 1, ctrlInvert: true, ctrlMossDepth: true, ctrlMossColor: true, mossTe: "9b",
     stripTarget: "female", stripKeep: "all", stripRefine: true, stripDenoise: 0.35, stripMerge: true, stripExtra: "", stripTags: "", sheetReq: "",

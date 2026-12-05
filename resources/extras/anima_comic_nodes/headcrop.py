@@ -101,3 +101,29 @@ def do_stitch(img, fixed, cmask, stitch, color_match=True):
     out = img.clone()
     out[y0:y1, x0:x1] = orig * (1 - m3) + f * m3
     return out
+
+
+def stitch_at(img, fixed, mask_full, x0, y0, color_match=True):
+    """把 fixed（＝那個框的模型輸出）貼回原圖的 (x0, y0)。
+
+    mask_full 是整張圖大小的遮罩（只在框內取用）；遮罩外的像素一個都不動。
+    color_match：用遮罩外那一圈把整體偏色拉回來（參考工作流的 InpaintStitchImproved＋imageColorMatch）。
+    """
+    h, w = int(img.shape[0]), int(img.shape[1])
+    x0 = max(0, min(int(x0), max(0, w - 1)))
+    y0 = max(0, min(int(y0), max(0, h - 1)))
+    rh = min(int(fixed.shape[0]), h - y0)
+    rw = min(int(fixed.shape[1]), w - x0)
+    if rh <= 0 or rw <= 0:
+        return img.clone()
+    f = fixed[:rh, :rw, :3].float()
+    m = mask_full[y0:y0 + rh, x0:x0 + rw].float()
+    if color_match:
+        ring = (m < 0.02) & (feather((m > 0.02).float(), max(2, min(rh, rw) // 16), 0) > 0.5)
+        if int(ring.sum()) >= 32:
+            shift = img[y0:y0 + rh, x0:x0 + rw][ring].mean(0) - f[ring].mean(0)
+            f = (f + shift).clamp(0, 1)
+    m3 = m[..., None]
+    out = img.clone()
+    out[y0:y0 + rh, x0:x0 + rw] = img[y0:y0 + rh, x0:x0 + rw] * (1 - m3) + f * m3
+    return out

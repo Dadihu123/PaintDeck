@@ -103,6 +103,14 @@
       <label class="check" id="mossEditRow" hidden title="提示詞寫要怎麼改（例如「把外套改成紅色，其他不變」）。要掛 MOSS 編輯 LoRA：預設的 chinoll Moss-Image-Edit 會自動掛上，Civitai 的編輯 LoRA 也能用"><input type="checkbox" id="mossEdit"> 照指令改圖：輸入圖當參考，照提示詞改（MOSS 編輯 LoRA，重繪固定 1）</label>
       <div class="row gap wrap" id="mossA2RRow" hidden><span class="sub inline">漫改真人</span><select id="mossA2R" aria-label="漫改真人 LoRA"></select><span class="muted sm">選了會自動掛 LoRA、打開「照指令改圖」、把觸發詞補進提示詞</span></div>
       <div class="row gap wrap" id="mossEditFmtRow" hidden><span class="sub inline">編輯版面</span><select id="mossEditFmt" aria-label="MOSS 編輯版面"><option value="auto">自動（照掛的 LoRA 猜）</option><option value="ai-toolkit">ai-toolkit</option><option value="ai-toolkit (kv_cache off)">ai-toolkit（kv_cache off）</option><option value="Moss-Image-Edit">Moss-Image-Edit</option></select><span class="muted sm">畫面糊掉或人臉崩掉時換一個試試</span></div>
+      <!-- Qwen 2.1（2026-12-06）：照參考工作流「Qwen-image21-功能流」「Viggle Turbo 6 步」的做法。
+           蒸餾 LoRA 有自己的步數（4／5／6／8 步、CFG 1）；一致性 LoRA 讓沒被指令改到的地方一個像素都不動。 -->
+      <div class="row gap wrap" id="qwen21DistillRow" hidden><span class="sub inline">蒸餾 LoRA</span><select id="qwen21Distill" aria-label="Qwen 2.1 蒸餾 LoRA"></select><span class="muted sm" id="qwen21DistillInfo"></span><span class="muted sm">4／5／6／8 步：選了自動掛對應 LoRA，步數與 CFG 跟著改</span></div>
+      <label class="check" id="qwen21ConsistRow" hidden title="一致性 LoRA（consistency／无位移）：改圖時只動提示詞講到的地方，其他像素保持原樣。做換衣服、換配件、局部修補時開著，整張圖會穩很多"><input type="checkbox" id="qwen21Consist"> 保持原圖不變（一致性 LoRA）</label>
+      <div class="muted sm" id="qwen21Note" hidden></div>
+      <!-- 照參考工作流 Note 的 LoRA×觸發詞對照表：選一個動作＝掛對應 LoRA＋把作者的觸發詞寫進提示詞 -->
+      <div class="row gap wrap" id="qwen21ActRow" hidden><span class="sub inline">指令範本</span><select id="qwen21Act" aria-label="Qwen 2.1 指令範本"></select><button class="akey sm" id="qwen21ActGo" type="button">套用</button><span class="muted sm" id="qwen21ActInfo"></span></div>
+      <div class="row gap wrap" id="qwen21CacheRow" hidden><span class="sub inline">KV 快取</span><select id="qwen21Cache" aria-label="Qwen 2.1 KV 快取"><option value="off">不用</option><option value="auto|default" selected>自動（無損）</option><option value="auto|int8">自動＋int8（省一半記憶體）</option><option value="cpu|int8">CPU＋int8（最省）</option></select><span class="muted sm">改圖時把前綴留在快取裡（comfy-core 0.36 起才有；舊版 ComfyUI 會自動跳過）</span></div>
       <div class="muted sm" id="modelHint"></div>
       <div class="row gap wrap" id="exportRow"><button class="akey sm" id="readMeta" data-ic="rewind" type="button" title="拖一張圖進來，讀出它的提示詞、步數、取樣器、種子、模型、LoRA，可以直接套用（ComfyUI、WebUI、C 站原圖都看得懂）">讀圖片參數…</button><button class="akey sm" id="exportGraph" data-ic="floppy" type="button" title="把目前這個功能（照生成頁現在的設定）存成 ComfyUI 工作流，拿到 ComfyUI 改好再匯回來，就能取代內建的">拿去 ComfyUI 改…</button></div>
       <div class="warnbox sm" id="noModels" hidden>還沒有可以用的生圖模型（可能是安裝時跳過了下載那一步）。<a class="akey sm go" href="/setup#models">去下載模型</a></div>
@@ -359,6 +367,10 @@
         <div><span class="fader-row"><span class="name">邊緣柔化</span><output id="ipBlurOut" class="vfd"></output></span><input type="range" id="ipBlur" min="0" max="48" step="2" aria-label="邊緣柔化"></div>
         <div><span class="fader-row"><span class="name">軟邊重繪</span><output id="ipSoftOut" class="vfd"></output></span><input type="range" id="ipSoft" min="0" max="100" step="10" aria-label="軟邊重繪"></div>
         <div id="ipPadRow" class="span2"><span class="fader-row"><span class="name">周圍參考範圍</span><output id="ipPadOut" class="vfd"></output></span><input type="range" id="ipPad" min="16" max="256" step="16" aria-label="周圍參考範圍"></div>
+        <div><span class="sub">重繪邊長</span><select id="ipSide" aria-label="重繪邊長" title="裁切區固定縮到這個邊長再畫：小遮罩也能畫出細節（參考工作流用 768；Qwen 2.1 建議 1024）"><option value="0">自動（總像素 1MP）</option><option value="768">768（快）</option><option value="1024" selected>1024（建議）</option><option value="1280">1280</option><option value="1536">1536（細節最多）</option></select></div>
+        <div><span class="fader-row"><span class="name">上下文</span><output id="ipCtxOut" class="vfd"></output></span><input type="range" id="ipCtx" min="1" max="2" step="0.05" aria-label="周圍上下文倍率" title="裁切框往外撐幾倍：大遮罩需要更多上下文，接縫才接得順"></div>
+        <label class="check" title="貼回時用遮罩外那一圈把整體偏色拉回原圖（LoRA 改色調時接縫才不會露餡）"><input type="checkbox" id="ipColor" checked> 貼回時色彩對齊</label>
+        <label class="check" title="把遮罩畫成灰半透明疊在圖上當第一張參考圖：Qwen 看得見要補哪裡（參考工作流的「是否遮擋圖像」）"><input type="checkbox" id="ipShowMask"> 把遮罩畫給模型看</label>
       </div>
     </section>
 
@@ -2071,14 +2083,17 @@
       <b>畫出要重繪的區域</b>
       <div class="piano row" id="maskTool"><button data-t="brush" class="on" type="button">筆刷</button><button data-t="erase" type="button">橡皮擦</button></div>
       <span class="sub inline">大小</span><input type="range" id="maskSize" min="4" max="300" value="60" aria-label="筆刷大小">
+      <span class="sub inline">羽化</span><input type="range" id="maskSoft" min="0" max="100" step="10" value="0" aria-label="筆刷羽化（邊緣柔化）" title="筆刷邊緣的柔化程度：0＝硬邊（像素級精準），越高越軟，貼回時接縫越不明顯">
+      <button class="akey sm" id="maskEdge" type="button" aria-pressed="false" title="把「遮罩擴張」「邊緣柔化」算進去的實際貼回範圍畫出來（橙色＝會被重畫的邊）">邊緣預覽</button>
       <button class="akey sm" id="maskUndo" type="button">復原</button>
       <button class="akey sm" id="maskInvert" type="button">反轉</button>
       <button class="akey sm" id="maskClear" type="button">清空</button>
+      <span class="muted sm" id="maskZoomInfo">Ctrl＋滾輪縮放・右鍵拖曳平移</span>
       <span class="grow"></span>
       <button class="akey" data-close type="button">取消</button>
       <button class="akey go" id="maskDone" type="button">完成</button>
     </div>
-    <div class="mask-stage" id="maskStage"><canvas id="maskBase"></canvas><canvas id="maskDraw"></canvas><div class="cursor" id="maskCursor"></div></div>
+    <div class="mask-stage" id="maskStage"><canvas id="maskBase"></canvas><canvas id="maskEdgeCv"></canvas><canvas id="maskDraw"></canvas><div class="cursor" id="maskCursor"></div></div>
   </div>
 </div>
 

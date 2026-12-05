@@ -8,7 +8,7 @@ AnimaHeadStitch：重畫好的裁切縮回原大小，用遮罩外那一圈把�
 """
 import torch
 
-from .headcrop import do_crop, do_stitch, pick_mask
+from .headcrop import do_crop, do_stitch, pick_mask, stitch_at
 
 
 class AnimaHeadCrop:
@@ -69,5 +69,36 @@ class AnimaHeadStitch:
         return (out[None].to(image.dtype),)
 
 
-NODE_CLASS_MAPPINGS = {"AnimaHeadCrop": AnimaHeadCrop, "AnimaHeadStitch": AnimaHeadStitch}
-NODE_DISPLAY_NAME_MAPPINGS = {"AnimaHeadCrop": "Anima 裁頭（漫畫修角色）", "AnimaHeadStitch": "Anima 貼回頭（漫畫修角色）"}
+class AnimaMaskStitch:
+    """局部重繪的貼回（2026-12-06）：遮罩外一個像素都不動，可選色彩對齊。
+
+    跟 AnimaHeadStitch 同一套運算，差別是遮罩給整張圖大小的（局部重繪的 cmask），框的位置用 x／y 指定。
+    """
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "image": ("IMAGE", {"tooltip": "原圖（貼回來的底圖）"}),
+                "fixed": ("IMAGE", {"tooltip": "重繪好的那塊（縮回裁切框大小）"}),
+                "mask": ("MASK", {"tooltip": "整張圖大小的貼回遮罩（遮罩擴張、邊緣柔化都算好的）"}),
+                "x": ("INT", {"default": 0, "min": 0, "max": 16384, "step": 1, "tooltip": "裁切框左上角的 x"}),
+                "y": ("INT", {"default": 0, "min": 0, "max": 16384, "step": 1, "tooltip": "裁切框左上角的 y"}),
+                "color_match": ("BOOLEAN", {"default": True, "tooltip": "用遮罩外那一圈把整體偏色拉回原圖"}),
+            }
+        }
+
+    RETURN_TYPES = ("IMAGE",)
+    FUNCTION = "run"
+    CATEGORY = "image/anima"
+
+    def run(self, image, fixed, mask, x, y, color_match=True):
+        img = image[0, ..., :3].float().cpu()
+        f = fixed[0, ..., :3].float().cpu()
+        m = mask[0].float().cpu()
+        out = stitch_at(img, f, m, x, y, color_match)
+        return (out[None].to(image.dtype),)
+
+
+NODE_CLASS_MAPPINGS = {"AnimaHeadCrop": AnimaHeadCrop, "AnimaHeadStitch": AnimaHeadStitch, "AnimaMaskStitch": AnimaMaskStitch}
+NODE_DISPLAY_NAME_MAPPINGS = {"AnimaHeadCrop": "Anima 裁頭（漫畫修角色）", "AnimaHeadStitch": "Anima 貼回頭（漫畫修角色）", "AnimaMaskStitch": "Anima 局部貼回（遮罩外不動＋色彩對齊）"}
