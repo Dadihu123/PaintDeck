@@ -5,7 +5,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const src = fs.readFileSync(path.join(__dirname, '../ui/js/gen.js'), 'utf8');
+const read = (rel) => fs.readFileSync(path.join(__dirname, "../" + rel), "utf8").replace(/\r\n/g, "\n");  // CRLF 工作區（autocrlf）也要能比對
+const src = read("ui/js/gen.js");
 
 function table(name = 'MOSS_ACCEL') {
   const start = src.indexOf(`const ${name} = [`);
@@ -42,7 +43,7 @@ test('真實檔名各自命中正確的一檔，不會互相誤判', () => {
 });
 
 test('MOSS 多參考：上限 4、提示詞用「第N張」', () => {
-  const refs = fs.readFileSync(path.join(__dirname, '../ui/js/refs.js'), 'utf8');
+  const refs = read("ui/js/refs.js");
   assert.match(refs, /family === "moss"\) return 4;/);
   assert.match(refs, /if \(f === "moss"\) return `第\$\{i \+ 1\}張`;/);
   assert.match(refs, /第\(\\d\+\)張/g);
@@ -77,7 +78,7 @@ test('漫改真人接線：下拉、自動開「照指令改圖」、取消時�
   const editFn = src.slice(src.indexOf('function setMossEdit'), src.indexOf('// MOSS 去色帶'));
   assert.match(editFn, /if \(!on\) S\.loras = S\.loras\.filter\(\(x\) => !MOSS_A2R\.some\(\(a\) => a\.is\(x\.name\)\)\);/);
   assert.match(src, /addPromptWord\(pick\.trigger\)/);
-  const html = fs.readFileSync(path.join(__dirname, '../ui/index.html'), 'utf8');
+  const html = read("ui/index.html");
   assert.match(html, /id="mossA2RRow"/);
   assert.match(html, /id="mossA2R"/);
 });
@@ -103,7 +104,7 @@ test('修正：加速關閉回 25 步／CFG 3、照指令改圖把重繪設 1、
 });
 
 test('MOSS 子導航：兩顆、排在任務鈕後面、只在 MOSS 圖生圖出現', () => {
-  const html = fs.readFileSync(path.join(__dirname, '../ui/index.html'), 'utf8');
+  const html = read("ui/index.html");
   assert.ok(html.includes('id="mossSubSeg"'));
   assert.deepEqual(html.match(/data-moss="(\w+)"/g), ['data-moss="plain"', 'data-moss="edit"', 'data-moss="a2r"'], '一般／照指令／漫改真人（換人／換衣／姿勢已移除）');
   const order = ['id="modeSeg"', 'id="stageTasksBtn"', 'id="mossSubSeg"'].map((k) => html.indexOf(k));
@@ -116,12 +117,12 @@ test('MOSS 子導航：兩顆、排在任務鈕後面、只在 MOSS 圖生圖出
   assert.match(src, /if \(F\("mossEdit"\)\.checked && fam\(\) === "moss"\) ensureEditLora\(\);/);
   assert.match(src, /function ensureEditLora\(\)/);
   // Tauri：拖放要交給網頁（否則 HTML5 drop 永遠收不到）
-  const mainRs = fs.readFileSync(path.join(__dirname, '../src-tauri/src/main.rs'), 'utf8');
+  const mainRs = read("src-tauri/src/main.rs");
   assert.match(mainRs, /\.disable_drag_drop_handler\(\)/);
 });
 
 test('原圖／結果對照滑桿：接線與顯示條件', () => {
-  const html = fs.readFileSync(path.join(__dirname, '../ui/index.html'), 'utf8');
+  const html = read("ui/index.html");
   for (const id of ['cmpBtn', 'cmp', 'cmpImg', 'cmpBar']) assert.ok(html.includes(`id="${id}"`), id);
   assert.match(src, /F\("cmpBtn"\)\.onclick = \(\) => cmpSet\(F\("cmp"\)\.hidden\);/);
   assert.match(src, /F\("cmp"\)\.hidden = !ok;/);
@@ -129,7 +130,7 @@ test('原圖／結果對照滑桿：接線與顯示條件', () => {
   // 拖曳與鍵盤
   assert.match(src, /F\("cmpBar"\)\.addEventListener\("pointerdown"/);
   assert.match(src, /e\.key === "ArrowLeft"/);
-  const css = fs.readFileSync(path.join(__dirname, '../ui/css/app.css'), 'utf8');
+  const css = read("ui/css/app.css");
   assert.match(css, /\.cmp img \{[^}]*clip-path: inset\(0 calc\(100% - var\(--cmp, 50%\)\) 0 0\)/);
   // 迴歸：這張圖也是 .win img 的子孫，被 display:none 吃過一次（只剩滑桿、沒有疊圖）
   assert.match(css, /\.cmp img \{[^}]*display: block;/);
