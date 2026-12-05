@@ -1,38 +1,3 @@
-/** 目前是哪個 MOSS 子模式（由狀態反推）：掛了 A2R／寫實 LoRA 就是漫改真人 */
-function mossSubCur() {
-  if (a2rCur()) return "a2r";
-  return editOn() ? "edit" : "plain";
-}
-
-function syncMossSub() {
-  const cur = mossSubCur();
-  $$("#mossSubSeg button").forEach((b) => {
-    const on = b.dataset.moss === cur;
-    b.classList.toggle("on", on);
-    b.setAttribute("aria-selected", on ? "true" : "false");
-  });
-}
-
-/** 切換子模式：漫改真人自動挑一條已安裝的 LoRA；一般改圖把編輯 LoRA／範本收乾淨 */
-function setMossSub(id) {
-  if (id === "a2r") {
-    if (!a2rCur()) {
-      const first = MOSS_A2R.find((a) => (app.state?.models?.loras || []).some((x) => a.is(x.name)));
-      if (first) setMossA2R(first.id);
-      else toast("這台沒裝 A2R 或 Realism 的 LoRA", "err");
-    } else setMossEdit(true);
-  } else if (id === "edit") {
-    setMossA2R("");
-    setMossEdit(true);
-  } else {
-    setMossA2R("");
-    setMossEdit(false);
-  }
-  syncMossSub();
-  familyUI();
-  save();
-}
-
 // 生成頁：表單、模式切換、送出任務、即時預覽、結果列與圖片動作
 import { $, $$, el, api, toast, debounce, store, uploadFile, pickFile, makeDrop, openModal, closeModal, modeName, isVideo, IMAGE_ONLY_ACTS, VIDEO_ONLY_ACTS, fmtSecs } from "./util.js";
 import { mediaSlotsControl } from "./video-slots.js";
@@ -820,16 +785,69 @@ const editOn = () => fam() === "moss" && S.mode === "img2img" && F("mossEdit").c
 // 掛在普通文生圖上不會作用。選了會自動掛 LoRA（0.8）、打開「照指令改圖」、把觸發詞補進提示詞。
 const MOSS_A2R = [
   { id: "a2r6000", label: "漫轉真 A2R（6000 步）", trigger: "A2R", strength: 1.0,
+    steps: 25, cfg: 3, sampler: "euler", scheduler: "simple", wantModel: "sft",
     rel: "loras/moss/Excellent-Loras/真漫转换/Moss_SFT_Edit_A2R_v1_000006000.safetensors",
     re: /Moss_SFT_Edit_A2R_v1_000006000/i },
   { id: "no1", label: "NO1 anime2real（無觸發詞）", trigger: "", strength: 1.0,
+    steps: 25, cfg: 3, sampler: "euler", scheduler: "simple", wantModel: "",
     rel: "loras/moss/Excellent-Loras/真漫转换/NO1.anime2real.safetensors",
     re: /NO1\.anime2real/i },
   { id: "realism", label: "Realism Transform", trigger: "transform to realism", strength: 1.0,
+    steps: 40, cfg: 3, sampler: "euler", scheduler: "simple", wantModel: "base",
     rel: "loras/moss/moss_realism_transform.safetensors",
     re: /moss_realism_transform/i },
 ].map((a) => listed({ ...a }));
 const a2rCur = () => MOSS_A2R.find((a) => S.loras.some((l) => l.enabled && a.is(l.name)));
+
+/** 目前是哪個 MOSS 子模式（由狀態反推）：掛了 A2R／寫實 LoRA 就是漫改真人 */
+function mossSubCur() {
+  if (a2rCur()) return "a2r";
+  return editOn() ? "edit" : "plain";
+}
+
+/** LoRA 互斥整理：掛了 A2R／Realism 就把通用編輯 LoRA 拿掉（參考工作流都只掛一條） */
+function sanitizeMossLoras() {
+  if (a2rCur()) {
+    const before = S.loras.length;
+    S.loras = S.loras.filter((x) => !MOSS_EDIT.is(x.name));
+    return before !== S.loras.length;
+  }
+  if (editOn()) {
+    const before = S.loras.length;
+    ensureEditLora();
+    return before !== S.loras.length;
+  }
+  return false;
+}
+
+function syncMossSub() {
+  const cur = mossSubCur();
+  $$("#mossSubSeg button").forEach((b) => {
+    const on = b.dataset.moss === cur;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-selected", on ? "true" : "false");
+  });
+}
+
+/** 切換子模式：漫改真人自動挑一條已安裝的 LoRA；一般改圖把編輯 LoRA／範本收乾淨 */
+function setMossSub(id) {
+  if (id === "a2r") {
+    if (!a2rCur()) {
+      const first = MOSS_A2R.find((a) => (app.state?.models?.loras || []).some((x) => a.is(x.name)));
+      if (first) setMossA2R(first.id);
+      else toast("這台沒裝 A2R 或 Realism 的 LoRA", "err");
+    } else setMossEdit(true);
+  } else if (id === "edit") {
+    setMossA2R("");
+    setMossEdit(true);
+  } else {
+    setMossA2R("");
+    setMossEdit(false);
+  }
+  syncMossSub();
+  familyUI();
+  save();
+}
 
 /** 把一個詞補進提示詞尾巴（已經有就不重複加；大小寫不分） */
 function addPromptWord(w) {
@@ -842,8 +860,13 @@ function addPromptWord(w) {
 
 function setMossA2R(id) {
   const pick = MOSS_A2R.find((a) => a.id === id) || null;
-  S.loras = S.loras.filter((x) => !MOSS_A2R.some((a) => a.is(x.name)));
+  // 參考工作流（A2R V3、Realism transform）都只掛自己那一條：通用編輯 LoRA（chinoll）要拿掉，
+  // 不然兩條模型補丁互相打架，而且 moss_edit_format 的 auto 會被 chinoll 帶去 Moss-Image-Edit 版面（A2R 是 ai-toolkit）
+  S.loras = S.loras.filter((x) => !MOSS_A2R.some((a) => a.is(x.name)) && !MOSS_EDIT.is(x.name));
   if (!pick) {
+    F("steps").value = MOSS_STEPS_NORMAL;
+    F("cfg").value = 3;
+    pick("scheduler", "sgm_uniform");
     renderLoras(); syncA2R(); save();
     return;
   }
@@ -855,6 +878,23 @@ function setMossA2R(id) {
   // 強度：LoRA 頁設定過的預設值優先（使用者調成 1.0 就用 1.0），沒設定才用工作流的建議值
   const st = typeof l.strength === "number" ? l.strength : pick.strength;
   S.loras.push({ name: l.name, strength: st, enabled: true, title: l.title, min: l.min, max: l.max, slider: l.slider });
+  // 取樣參數照工作流（A2R：25 步／CFG 3／euler+simple；Realism：40 步／CFG 3／euler+simple）
+  // 但選了加速檔就以加速檔的步數為準（4/8/16 步的 LoRA 有自己的訓練步數，改成 25 會爛）
+  const acc = accelCur();
+  if (!acc) {
+    if (pick.steps) F("steps").value = pick.steps;
+    if (pick.cfg) F("cfg").value = pick.cfg;
+  } else if (acc.id === "4") {
+    toast("4 步加速配編輯 LoRA 幾乎一定崩，建議加速改成 8 步以上", "err");
+  }
+  if (pick.sampler) pick("sampler", pick.sampler);
+  if (pick.scheduler) pick("scheduler", pick.scheduler);
+  // A2R／Realism 都是 ai-toolkit 版面；只有選「自動」時才改，使用者自己指定過就尊重
+  if (F("mossEditFmt") && F("mossEditFmt").value === "auto") F("mossEditFmt").value = "ai-toolkit";
+  // 模型對不對：Realism 的參考工作流用 base，A2R 用 SFT
+  const mv = (F("model").value || "").toLowerCase();
+  if (pick.wantModel === "base" && !mv.includes("base")) toast(`${pick.label} 的參考工作流用 base 模型（moss_image_base…）；SFT 上轉寫實會弱一些`, "err");
+  if (pick.wantModel === "sft" && mv.includes("base")) toast(`${pick.label} 的參考工作流用 SFT 模型（moss_image_sft…）；base 上效果會不一樣`, "err");
   // 編輯 LoRA 只有 edit 編碼才有效：沒開就順便開（會自己補 chinoll 的判斷在 setMossEdit 裡）
   if (!F("mossEdit").checked) setMossEdit(true); else renderLoras();
   addPromptWord(pick.trigger);
@@ -1431,7 +1471,10 @@ function familyUI() {
   F("mossEditRow").hidden = !mossImg;
   F("mossA2RRow").hidden = !mossImg || sub !== "a2r";
   F("mossEditFmtRow").hidden = !mossImg || !editOn();
-  if (mossImg) { syncA2R(); syncMossSub(); }
+  if (mossImg) {
+    if (sanitizeMossLoras()) renderLoras();
+    syncA2R(); syncMossSub();
+  }
   if (editOn()) F("denoiseHint").textContent = "照指令改圖：輸入圖只當參考，從空白重畫（重繪固定 1）。提示詞寫要怎麼改，例如「把外套改成紅色，其他保持不變」。";
   pe.refreshTask();
   renderLocked();

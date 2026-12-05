@@ -137,3 +137,22 @@ test('原圖／結果對照滑桿：接線與顯示條件', () => {
   // 開對照要切到結果視圖（輸入圖視圖下 #viewImg 是 visibility:hidden，會變成原圖比原圖）
   assert.match(src, /if \(!F\("initDrop"\)\.hidden\) F\("viewSrc"\)\.querySelector\('\[data-v="result"\]'\)\?\.click\(\);/);
 });
+
+test('漫改真人：只掛自己那條 LoRA（拿掉 chinoll）＋照工作流套取樣參數', () => {
+  const fn = src.slice(src.indexOf('function setMossA2R('), src.indexOf('function syncA2R('));
+  // 掛 A2R 時把通用編輯 LoRA 一起濾掉（參考工作流只有一條 LoRA，兩條會打架、版面還會被猜錯）
+  assert.match(fn, /S\.loras = S\.loras\.filter\(\(x\) => !MOSS_A2R\.some\(\(a\) => a\.is\(x\.name\)\) && !MOSS_EDIT\.is\(x\.name\)\);/);
+  // 取樣參數照工作流，但加速檔優先
+  assert.match(fn, /const acc = accelCur\(\);/);
+  assert.match(fn, /if \(!acc\) \{\n    if \(pick\.steps\) F\("steps"\)\.value = pick\.steps;/);
+  assert.match(fn, /acc\.id === "4"/);
+  // 版面：ai-toolkit（auto 時才改）
+  assert.match(fn, /F\("mossEditFmt"\)\.value === "auto"\) F\("mossEditFmt"\)\.value = "ai-toolkit"/);
+  // 互斥整理：有 A2R 就不留 chinoll
+  assert.match(src, /function sanitizeMossLoras\(\)/);
+  assert.match(src, /if \(a2rCur\(\)\) \{\n    const before = S\.loras\.length;\n    S\.loras = S\.loras\.filter\(\(x\) => !MOSS_EDIT\.is\(x\.name\)\);/);
+  // 三個工作流的實測參數
+  const seg = (id) => src.slice(src.indexOf(`id: "${id}"`), src.indexOf(`id: "${id}"`) + 320);
+  assert.match(seg('a2r6000'), /steps: 25, cfg: 3, sampler: "euler", scheduler: "simple"/);
+  assert.match(seg('realism'), /steps: 40, cfg: 3, sampler: "euler", scheduler: "simple"/);
+});
