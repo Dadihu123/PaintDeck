@@ -75,43 +75,16 @@ test('漫改真人接線：下拉、自動開「照指令改圖」、取消時�
   assert.match(src, /if \(!F\("mossEdit"\)\.checked\) setMossEdit\(true\);/);
   // 取消「照指令改圖」時：A2R 與 charref 一起收掉、換人／換衣下拉歸零（只看函式片段，失敗時不要把整個檔印出來）
   const editFn = src.slice(src.indexOf('function setMossEdit'), src.indexOf('// MOSS 去色帶'));
-  assert.match(editFn, /S\.loras = S\.loras\.filter\(\(x\) => !MOSS_A2R\.some\(\(a\) => a\.is\(x\.name\)\) && !MOSS_CHARREF\.is\(x\.name\)\);/);
-  assert.match(editFn, /if \(F\("mossTask"\)\) F\("mossTask"\)\.value = ""/);
+  assert.match(editFn, /if \(!on\) S\.loras = S\.loras\.filter\(\(x\) => !MOSS_A2R\.some\(\(a\) => a\.is\(x\.name\)\)\);/);
   assert.match(src, /addPromptWord\(pick\.trigger\)/);
   const html = fs.readFileSync(path.join(__dirname, '../ui/index.html'), 'utf8');
   assert.match(html, /id="mossA2RRow"/);
   assert.match(html, /id="mossA2R"/);
 });
 
-test('MOSS 姿勢控制放開到圖生圖（前端入口＋後端校驗＋圖結構）', () => {
-  assert.match(src, /const mossCtl = fam\(\) === "moss" && \(S\.mode === "txt2img" \|\| S\.mode === "img2img"\)/);
-  const api = fs.readFileSync(path.join(__dirname, '../src-tauri/src/server/api_gen.rs'), 'utf8');
-  assert.match(api, /families::MOSS => mode == "txt2img" \|\| \(mode == "img2img" && moss_adapter\)/);
-  assert.match(api, /let moss_adapter = p/);
-  const g = fs.readFileSync(path.join(__dirname, '../src-tauri/src/graphs.rs'), 'utf8');
-  assert.match(g, /if g\.moss\(\) && moss_control_adapter\(p\)\.is_some\(\) \{/);
-});
 
-test('換人／換衣：範本指向第1／第2張，角色參考 LoRA 有對照，編輯版面可選', () => {
-  // 範本文字（會塞進提示詞，用「第N張」指參考圖）
-  assert.match(src, /prompt: "把第1張的人物換成第2張的人物/);
-  assert.match(src, /prompt: "把第2張的衣服穿到第1張的人身上/);
-  // 角色參考 LoRA：只認 moss_image_charref
-  const m = src.match(/MOSS_CHARREF = listed\(\{ re: \/(.+?)\/i/);
-  assert.ok(m, 'MOSS_CHARREF 要有比對規則');
-  const re = new RegExp(m[1], 'i');
-  assert.ok(re.test('moss\\Excellent-Loras\\EDIT\\moss_image_charref_v2.safetensors'));
-  assert.ok(!re.test('moss\\moss_edit_chinoll.safetensors'));
-  // 編輯版面：不再是寫死 auto
-  assert.match(src, /p\.moss_edit = F\("mossEditFmt"\)\.value \|\| "auto"/);
-  assert.match(src, /"longEdge", "mossTask", "mossEditFmt"\]/);
-  // 取消「照指令改圖」時把換人／換衣選單也歸零
-  const html = fs.readFileSync(path.join(__dirname, '../ui/index.html'), 'utf8');
-  for (const id of ['mossTaskRow', 'mossTask', 'mossEditFmtRow', 'mossEditFmt', 'mossTaskInfo']) {
-    assert.ok(html.includes(`id="${id}"`), id);
-  }
-  assert.match(html, /<option value="ai-toolkit \(kv_cache off\)">/);
-});
+
+
 
 test('修正：加速關閉回 25 步／CFG 3、照指令改圖把重繪設 1、MOSS 圖生圖送 refs、拖曳改委派', () => {
   // 1) 關加速 → 回到官方預設，不再記住上一次的值
@@ -127,22 +100,31 @@ test('修正：加速關閉回 25 步／CFG 3、照指令改圖把重繪設 1、
   assert.doesNotMatch(src, /makeDrop\(F\("initDrop"\)/);
   // 強度以 LoRA 頁的預設值優先
   assert.match(src, /typeof l\.strength === "number" \? l\.strength : pick\.strength/);
-  assert.match(src, /typeof l\.strength === "number" \? l\.strength : MOSS_CHARREF\.strength/);
 });
 
-test('MOSS 子導航：只在 MOSS 圖生圖出現，選了子模式只顯示對應參數', () => {
+test('MOSS 子導航：兩顆、排在任務鈕後面、只在 MOSS 圖生圖出現', () => {
   const html = fs.readFileSync(path.join(__dirname, '../ui/index.html'), 'utf8');
-  assert.ok(html.includes('id="mossSubSeg"'), '子導航容器');
-  for (const k of ['plain', 'a2r', 'character', 'outfit', 'pose']) {
-    assert.ok(html.includes(`data-moss="${k}"`), `子模式 ${k}`);
-  }
-  // 只在 MOSS＋圖生圖出現；三列依子模式切換
+  assert.ok(html.includes('id="mossSubSeg"'));
+  assert.deepEqual(html.match(/data-moss="(\w+)"/g), ['data-moss="plain"', 'data-moss="a2r"'], '換人／換衣／姿勢已移除');
+  const order = ['id="modeSeg"', 'id="stageTasksBtn"', 'id="mossSubSeg"'].map((k) => html.indexOf(k));
+  assert.ok(order[0] < order[1] && order[1] < order[2], '任務鈕要在子導航前面（不獨占一列）');
   assert.match(src, /F\("mossSubSeg"\)\.hidden = !mossImg;/);
-  assert.match(src, /F\("mossEditRow"\)\.hidden = !mossImg \|\| sub === "pose";/);
   assert.match(src, /F\("mossA2RRow"\)\.hidden = !mossImg \|\| sub !== "a2r";/);
-  assert.match(src, /F\("mossTaskRow"\)\.hidden = !mossImg \|\| !\(sub === "character" \|\| sub === "outfit"\);/);
-  // 姿勢：開構圖控制、收掉編輯編碼；一般改圖：全關
-  assert.match(src, /if \(F\("ctrlOn"\)\) F\("ctrlOn"\)\.checked = true;/);
-  assert.match(src, /else if \(id === "plain"\) \{/);
-  assert.match(src, /\$\$\("#mossSubSeg button"\)\.forEach\(\(b\) => \{ b\.onclick = \(\) => setMossSub\(b\.dataset\.moss\); \}\);/);
+  assert.doesNotMatch(src, /mossTaskRow|function setMossTask|syncMossTask|MOSS_CHARREF/);
+  // Tauri：拖放要交給網頁（否則 HTML5 drop 永遠收不到）
+  const mainRs = fs.readFileSync(path.join(__dirname, '../src-tauri/src/main.rs'), 'utf8');
+  assert.match(mainRs, /\.drag_drop_enabled\(false\)/);
+});
+
+test('原圖／結果對照滑桿：接線與顯示條件', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../ui/index.html'), 'utf8');
+  for (const id of ['cmpBtn', 'cmp', 'cmpImg', 'cmpBar']) assert.ok(html.includes(`id="${id}"`), id);
+  assert.match(src, /F\("cmpBtn"\)\.onclick = \(\) => cmpSet\(F\("cmp"\)\.hidden\);/);
+  assert.match(src, /F\("cmp"\)\.hidden = !ok;/);
+  assert.match(src, /F\("cmpBtn"\)\.hidden = S\.mode !== "img2img";/);
+  // 拖曳與鍵盤
+  assert.match(src, /F\("cmpBar"\)\.addEventListener\("pointerdown"/);
+  assert.match(src, /e\.key === "ArrowLeft"/);
+  const css = fs.readFileSync(path.join(__dirname, '../ui/css/app.css'), 'utf8');
+  assert.match(css, /\.cmp img \{[^}]*clip-path: inset\(0 calc\(100% - var\(--cmp, 50%\)\) 0 0\)/);
 });

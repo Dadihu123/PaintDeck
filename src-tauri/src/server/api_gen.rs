@@ -475,47 +475,16 @@ fn ignored_notes(p: &Map<String, Value>, fam: &str, mode: &str) -> Vec<String> {
     if ctl("control") && !(fam == families::ANIMA && sampled) {
         out.push(format!("構圖控制只在 Anima 的文生圖、圖生圖有作用：這次（{name}・{mode}）沒有套用"));
     }
-    if ctl("moss_control") && !(fam == families::MOSS && matches!(mode, "txt2img" | "img2img")) {
-        out.push(format!("色彩／深度控制只在 MOSS 的文生圖、圖生圖有作用：這次（{name}・{mode}）沒有套用"));
+    if ctl("moss_control") && !(fam == families::MOSS && mode == "txt2img") {
+        out.push(format!("色彩／深度控制只在 MOSS 的文生圖有作用：這次（{name}・{mode}）沒有套用"));
     }
     let pose = p.get("pose_control").is_some_and(|pc| ["depth", "pose"].iter().any(|k| pc.get(*k).and_then(Value::as_str).is_some_and(|x| !x.is_empty())));
-    // MOSS 的圖生圖要接控制轉接器才有效（衣姿帶 adapter、或勾了構圖控制）；沒轉接器就還是只算文生圖
-    let moss_adapter = p
-        .get("pose_control")
-        .and_then(|pc| pc.get("adapter"))
-        .and_then(Value::as_str)
-        .is_some_and(|a| !a.is_empty());
     let pose_ok = match fam {
         families::ANIMA => sampled,
-        families::MOSS => mode == "txt2img" || (mode == "img2img" && moss_adapter),
+        families::MOSS => mode == "txt2img",
         families::QWEN21 => true,
         _ => false,
     };
-    // 深度／色塊控制配「編輯類 LoRA」（A2R、換人用的 charref、通用 edit）實測會整張崩：
-    // 收集到的深度工作流只配風格 LoRA（KOOK、MysticXXX），沒有任何一條把控制跟編輯 LoRA 疊在一起
-    let moss_ctl_on = ctl("moss_control") || pose;
-    if fam == families::MOSS && moss_ctl_on {
-        // p 是 &Map：不能用 p["loras"] 索引（缺 key 會 panic），要走 get
-        let bad: Vec<String> = p
-            .get("loras")
-            .and_then(|v| v.as_array())
-            .into_iter()
-            .flatten()
-            .filter(|l| l["enabled"] != false)
-            .filter_map(|l| l["name"].as_str())
-            .filter(|n| {
-                let n = n.to_lowercase();
-                n.contains("a2r") || n.contains("2real") || n.contains("charref") || n.contains("anime2real") || n.contains("moss_edit")
-            })
-            .map(|n| n.rsplit(['\\', '/']).next().unwrap_or(n).to_string())
-            .collect();
-        if !bad.is_empty() {
-            out.push(format!(
-                "深度／色塊控制配編輯類 LoRA（{}）實測會崩：參考工作流的深度控制只搭風格 LoRA，編輯類（A2R／換人）請關掉構圖控制",
-                bad.join("、")
-            ));
-        }
-    }
     if pose && !pose_ok {
         out.push(format!("姿勢參考圖只在 Anima（文生圖、圖生圖）、MOSS（文生圖）、Qwen 2.1 有作用：這次（{name}・{mode}）沒有套用"));
     }
@@ -1131,13 +1100,6 @@ mod missing_tests {
         assert!(notes(ctl.clone(), "anima", "inpaint")[0].contains("構圖控制"));
         assert!(notes(json!({"control": [{"enabled": false, "image": "a.png"}, {"enabled": true, "image": ""}]}), "moss", "txt2img").is_empty(), "沒開、沒放圖的不算");
         assert!(notes(json!({"control": [{"enabled": true, "image": "a.png"}]}), "moss", "txt2img")[0].contains("構圖控制"));
-        // 深度控制配編輯類 LoRA 要講（p 是 &Map，這裡也順便驗沒有 loras 時不會 panic）
-        let ctl_a2r = json!({"moss_control": {"enabled": true, "image": "a.png"},
-                             "loras": [{"name": "moss/NO1.anime2real.safetensors", "strength": 1.0, "enabled": true}]});
-        assert!(notes(ctl_a2r, "moss", "txt2img")[0].contains("編輯類"));
-        let ctl_style = json!({"moss_control": {"enabled": true, "image": "a.png"},
-                               "loras": [{"name": "moss/KOOK-MOSS-SFT-風格.safetensors", "strength": 1.0, "enabled": true}]});
-        assert!(notes(ctl_style, "moss", "txt2img").is_empty(), "風格 LoRA 可以配控制");
         let pose = json!({"pose_control": {"depth": "d.png"}});
         assert!(notes(pose.clone(), "qwen21", "multiref").is_empty());
         assert!(notes(pose.clone(), "moss", "txt2img").is_empty());

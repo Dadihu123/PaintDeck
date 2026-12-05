@@ -101,7 +101,6 @@
       <div id="mossTeRow" hidden title="MOSS 用來讀提示詞的語言模型。4B 是社群做的省記憶體版（Qwen3.5-4B＋轉接器），記憶體少的電腦用；同一個種子畫出來會跟 9B 有點不一樣"><span class="sub">MOSS 文字編碼器</span><select id="mossTe"><option value="9b">9B（原版，最準）</option><option value="4b">4B（省記憶體）</option></select></div>
       <label class="check" id="mossEditRow" hidden title="提示詞寫要怎麼改（例如「把外套改成紅色，其他不變」）。要掛 MOSS 編輯 LoRA：預設的 chinoll Moss-Image-Edit 會自動掛上，Civitai 的編輯 LoRA 也能用"><input type="checkbox" id="mossEdit"> 照指令改圖：輸入圖當參考，照提示詞改（MOSS 編輯 LoRA，重繪固定 1）</label>
       <div class="row gap wrap" id="mossA2RRow" hidden><span class="sub inline">漫改真人</span><select id="mossA2R" aria-label="漫改真人 LoRA"></select><span class="muted sm">選了會自動掛 LoRA、打開「照指令改圖」、把觸發詞補進提示詞</span></div>
-      <div class="row gap wrap" id="mossTaskRow" hidden><span class="sub inline">換人／換衣</span><select id="mossTask" aria-label="MOSS 換人換衣用途"><option value="">關</option><option value="character">換人物（第1張=場景，第2張起=人物參考）</option><option value="outfit">換衣服（第1張=人物，第2張=衣服）</option></select><span class="muted sm" id="mossTaskInfo"></span></div>
       <div class="row gap wrap" id="mossEditFmtRow" hidden><span class="sub inline">編輯版面</span><select id="mossEditFmt" aria-label="MOSS 編輯版面"><option value="auto">自動（照掛的 LoRA 猜）</option><option value="ai-toolkit">ai-toolkit</option><option value="ai-toolkit (kv_cache off)">ai-toolkit（kv_cache off）</option><option value="Moss-Image-Edit">Moss-Image-Edit</option></select><span class="muted sm">畫面糊掉或人臉崩掉時換一個試試</span></div>
       <div class="muted sm" id="modelHint"></div>
       <div class="row gap wrap" id="exportRow"><button class="akey sm" id="readMeta" data-ic="rewind" type="button" title="拖一張圖進來，讀出它的提示詞、步數、取樣器、種子、模型、LoRA，可以直接套用（ComfyUI、WebUI、C 站原圖都看得懂）">讀圖片參數…</button><button class="akey sm" id="exportGraph" data-ic="floppy" type="button" title="把目前這個功能（照生成頁現在的設定）存成 ComfyUI 工作流，拿到 ComfyUI 改好再匯回來，就能取代內建的">拿去 ComfyUI 改…</button></div>
@@ -487,15 +486,12 @@
       <button data-mode="upscale" data-ic="zoom" type="button">放大</button>
       <button data-mode="strip" data-ic="i2i" type="button" hidden></button>
       <button data-mode="sheet" data-ic="multi" type="button" title="角色四視圖（設定稿）一次改：換衣服、改顏色、脫衣，每個視角同步改（支援 Qwen 2.1／MiniMax H3 Image）">多視圖編輯</button>
-    </div><div class="chips" id="mossSubSeg" role="tablist" aria-label="MOSS 子模式" hidden>
+    </div><button class="akey sm stage-tasks-btn" id="stageTasksBtn" type="button" aria-pressed="true" title="收起／打開任務欄">任務 <span class="vfd sm" id="stageTasksN" hidden></span></button><div class="chips" id="mossSubSeg" role="tablist" aria-label="MOSS 子模式" hidden>
         <button class="chip" data-moss="plain" type="button" role="tab" title="純圖生圖／改圖，不掛編輯 LoRA">一般改圖</button>
         <button class="chip" data-moss="a2r" type="button" role="tab" title="漫畫轉真人：掛 A2R／寫實 LoRA，走編輯編碼">漫改真人</button>
-        <button class="chip" data-moss="character" type="button" role="tab" title="第 1 張＝場景，第 2 張起＝人物參考">換人</button>
-        <button class="chip" data-moss="outfit" type="button" role="tab" title="第 1 張＝人物，第 2 張＝衣服">換衣</button>
-        <button class="chip" data-moss="pose" type="button" role="tab" title="用深度圖／色塊控制姿勢與構圖（衣姿的 3D 人偶最準）">姿勢</button>
-      </div><button class="akey sm stage-tasks-btn" id="stageTasksBtn" type="button" aria-pressed="true" title="收起／打開任務欄">任務 <span class="vfd sm" id="stageTasksN" hidden></span></button></div>
+      </div></div>
   <section class="panel monitor stage screws" aria-label="畫面">
-    <div class="readout" aria-live="polite"><span id="osdl">● READY</span><span class="sep"></span><div id="viewSrc" hidden><button type="button" class="akey sm" data-v="input" aria-pressed="false">輸入圖</button><button type="button" class="akey sm" data-v="result" aria-pressed="true"><span>結果</span><i class="tab-dot" hidden></i></button></div><span id="osdm">—</span><span class="grow"></span><span class="a" id="osdr"></span><span class="muted sm view-meta" id="viewMeta"></span></div>
+    <div class="readout" aria-live="polite"><span id="osdl">● READY</span><span class="sep"></span><button type="button" class="akey sm" id="cmpBtn" aria-pressed="false" title="把原圖和結果疊在一起，拖中間那條線看差異" hidden>對照</button><div id="viewSrc" hidden><button type="button" class="akey sm" data-v="input" aria-pressed="false">輸入圖</button><button type="button" class="akey sm" data-v="result" aria-pressed="true"><span>結果</span><i class="tab-dot" hidden></i></button></div><span id="osdm">—</span><span class="grow"></span><span class="a" id="osdr"></span><span class="muted sm view-meta" id="viewMeta"></span></div>
     <div class="viewer" id="viewer">
       <div class="win" id="win">
         <div class="drop" id="initDrop" hidden>
@@ -503,6 +499,10 @@
           <div class="drop-hint">拖曳圖片到這裡、貼上（Ctrl+V），或<button class="link" id="initPick" type="button">選擇檔案</button></div>
         </div>
         <img id="viewImg" alt="目前選取的生成結果">
+        <div class="cmp" id="cmp" hidden>
+          <img id="cmpImg" alt="原圖（對照用）">
+          <div class="cmp-bar" id="cmpBar" role="slider" tabindex="0" aria-label="原圖對照分割線" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"></div>
+        </div>
         <video id="viewVid" controls loop playsinline hidden></video>
         <div class="empty" id="viewEmpty">按「生成」開始。圖片會出現在這裡。</div>
         <div class="live" id="liveBadge" hidden>生成中 <span id="liveStep"></span></div>

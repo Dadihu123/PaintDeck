@@ -1,3 +1,34 @@
+/** 目前是哪個 MOSS 子模式（由狀態反推）：掛了 A2R／寫實 LoRA 就是漫改真人 */
+function mossSubCur() {
+  return a2rCur() ? "a2r" : "plain";
+}
+
+function syncMossSub() {
+  const cur = mossSubCur();
+  $$("#mossSubSeg button").forEach((b) => {
+    const on = b.dataset.moss === cur;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-selected", on ? "true" : "false");
+  });
+}
+
+/** 切換子模式：漫改真人自動挑一條已安裝的 LoRA；一般改圖把編輯 LoRA／範本收乾淨 */
+function setMossSub(id) {
+  if (id === "a2r") {
+    if (!a2rCur()) {
+      const first = MOSS_A2R.find((a) => (app.state?.models?.loras || []).some((x) => a.is(x.name)));
+      if (first) setMossA2R(first.id);
+      else toast("這台沒裝 A2R 或 Realism 的 LoRA", "err");
+    } else setMossEdit(true);
+  } else {
+    setMossA2R("");
+    setMossEdit(false);
+  }
+  syncMossSub();
+  familyUI();
+  save();
+}
+
 // 生成頁：表單、模式切換、送出任務、即時預覽、結果列與圖片動作
 import { $, $$, el, api, toast, debounce, store, uploadFile, pickFile, makeDrop, openModal, closeModal, modeName, isVideo, IMAGE_ONLY_ACTS, VIDEO_ONLY_ACTS, fmtSecs } from "./util.js";
 import { mediaSlotsControl } from "./video-slots.js";
@@ -263,7 +294,6 @@ export function init() {
   F("mossDeband").onchange = (e) => setMossDeband(e.target.checked);
   F("mossEdit").onchange = (e) => setMossEdit(e.target.checked);
   F("mossA2R").onchange = (e) => setMossA2R(e.target.value);
-  F("mossTask").onchange = (e) => setMossTask(e.target.value);
   $$("#mossSubSeg button").forEach((b) => { b.onclick = () => setMossSub(b.dataset.moss); });
   F("mossEditFmt").onchange = () => { familyUI(); save(); };
   F("ipMethod").onchange = () => { F("denoise").value = F("ipMethod").value === "lllite" ? 1 : 0.75; F("denoiseOut").textContent = F("denoise").value; save(); };
@@ -313,6 +343,25 @@ export function init() {
     if (f) setInitFile(f);
   });
   F("initPick").onclick = async () => { const f = await pickFile(); if (f) setInitFile(f); };
+  F("cmpBtn").onclick = () => cmpSet(F("cmp").hidden);
+  F("cmpBar").addEventListener("keydown", (e) => {
+    const cur = parseFloat(F("win").style.getPropertyValue("--cmp")) || 50;
+    if (e.key === "ArrowLeft") { e.preventDefault(); cmpPct(cur - 2); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); cmpPct(cur + 2); }
+    else if (e.key === "Home") { e.preventDefault(); cmpPct(0); }
+    else if (e.key === "End") { e.preventDefault(); cmpPct(100); }
+  });
+  F("cmpBar").addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    F("cmpBar").setPointerCapture(e.pointerId);
+    const move = (ev) => {
+      const r = F("win").getBoundingClientRect();
+      cmpPct(((ev.clientX - r.left) / Math.max(1, r.width)) * 100);
+    };
+    move(e);
+    F("cmpBar").onpointermove = move;
+    F("cmpBar").onpointerup = () => { F("cmpBar").onpointermove = null; F("cmpBar").onpointerup = null; };
+  });
   F("initFromGallery").onclick = () => pickFromGallery(async (rec) => setInit(await api("/api/to_input", { json: { id: rec.id } })));
   F("maskEdit").onclick = () => S.init && mask.open(S.init, (m) => { S.mask = m; showInit(); });
   F("initTagger").onclick = () => S.init && tagger.open({ name: S.init.name }, applyTags, fam(), triggerWords);
@@ -673,108 +722,6 @@ const MOSS_A2R = [
 ].map((a) => listed({ ...a }));
 const a2rCur = () => MOSS_A2R.find((a) => S.loras.some((l) => l.enabled && a.is(l.name)));
 
-// 換人／換衣（2026-12-04）：兩者都靠「編輯編碼＋多張參考圖」，所以選了會自動打開「照指令改圖」。
-// 提示詞範本用「第N張」指參考圖（MOSS 沒有 <imageN> 語法，refs.js 插進去的也是這個寫法）。
-const MOSS_CHARREF = listed({ re: /moss_image_charref/i, rel: "loras/moss/Excellent-Loras/EDIT/moss_image_charref_v2.safetensors", strength: 1.0 });
-const MOSS_TASK = {
-  character: {
-    title: "換人物",
-    tip: "第 1 張＝場景／目標圖，第 2 張起＝人物參考（最多 4 張）",
-    prompt: "把第1張的人物換成第2張的人物，保留構圖、姿勢、服裝與背景",
-    lora: true,
-  },
-  outfit: {
-    title: "換衣服",
-    tip: "第 1 張＝人物，第 2 張＝衣服",
-    prompt: "把第2張的衣服穿到第1張的人身上，保留臉、姿勢與背景",
-    lora: false,
-  },
-};
-const taskCur = () => F("mossTask")?.value || "";
-
-function setMossTask(id) {
-  const t = MOSS_TASK[id] || null;
-  // 換人／換衣只有「編輯編碼」吃得到多張參考圖：先確保模式與開關
-  if (t) {
-    if (S.mode !== "img2img") setMode("img2img");
-    if (!F("mossEdit").checked) setMossEdit(true);
-    if (refs.get().length < 2) toast(`${t.title}要 2 張以上的參考圖：${t.tip}`, "err");
-    // 角色參考 LoRA（有裝才加）
-    if (t.lora && !S.loras.some((l) => l.enabled && MOSS_CHARREF.is(l.name))) {
-      const l = (app.state?.models?.loras || []).find((x) => MOSS_CHARREF.is(x.name));
-      if (l) S.loras.push({ name: l.name, strength: typeof l.strength === "number" ? l.strength : MOSS_CHARREF.strength, enabled: true, title: l.title, min: l.min, max: l.max, slider: l.slider });
-    }
-    if (!t.lora) S.loras = S.loras.filter((x) => !MOSS_CHARREF.is(x.name));
-    // 提示詞範本：已經有「第1張」就不重複塞
-    const box = F("prompt");
-    if (!box.value.includes("第1張")) {
-      box.value = box.value.trim() ? `${box.value.replace(/[,\s]+$/, "")}, ${t.prompt}` : t.prompt;
-      box.dispatchEvent(new Event("input", { bubbles: true }));
-    }
-  } else {
-    S.loras = S.loras.filter((x) => !MOSS_CHARREF.is(x.name));
-  }
-  renderLoras();
-  syncMossTask();
-  familyUI();
-  save();
-}
-
-/** 目前是哪個 MOSS 子模式（由狀態反推，不另存變數）：換人／換衣看下拉，漫改看有沒有掛 A2R，姿勢看構圖控制有沒有開 */
-function mossSubCur() {
-  const t = F("mossTask") ? F("mossTask").value : "";
-  if (t === "character" || t === "outfit") return t;
-  if (a2rCur()) return "a2r";
-  if (F("ctrlOn") && F("ctrlOn").checked) return "pose";
-  return "plain";
-}
-
-function syncMossSub() {
-  const cur = mossSubCur();
-  $$("#mossSubSeg button").forEach((b) => {
-    const on = b.dataset.moss === cur;
-    b.classList.toggle("on", on);
-    b.setAttribute("aria-selected", on ? "true" : "false");
-  });
-}
-
-/** 切換子模式：每一種只做它需要的事，其餘收乾淨（避免「看起來開著、其實沒生效」） */
-function setMossSub(id) {
-  if (id === "pose") {
-    F("mossTask").value = "";
-    setMossA2R("");
-    setMossEdit(false);
-    if (F("ctrlOn")) F("ctrlOn").checked = true;
-    if (fam() === "moss") { F("ctrlMossDepth").checked = true; F("ctrlMossColor").checked = true; }
-    toast("姿勢：把深度圖拖進「構圖控制」的控制圖（衣姿的 3D 人偶最準，結束點用 0.5）", "ok");
-  } else if (id === "plain") {
-    F("mossTask").value = "";
-    setMossA2R("");
-    setMossEdit(false);
-    if (F("ctrlOn")) F("ctrlOn").checked = false;
-  } else if (id === "a2r") {
-    F("mossTask").value = "";
-    if (!a2rCur()) {
-      const first = MOSS_A2R.find((a) => (app.state?.models?.loras || []).some((x) => a.is(x.name)));
-      if (first) setMossA2R(first.id);
-      else toast("這台沒裝 A2R 或 Realism 的 LoRA", "err");
-    } else setMossEdit(true);
-  } else {
-    setMossTask(id);
-  }
-  syncMossSub();
-  familyUI();
-  save();
-}
-
-function syncMossTask() {
-  const info = F("mossTaskInfo");
-  if (!info) return;
-  const t = MOSS_TASK[taskCur()];
-  const n = refs.get().length;
-  info.textContent = t ? `${t.tip}（目前 ${n} 張）` : "";
-}
-
 /** 把一個詞補進提示詞尾巴（已經有就不重複加；大小寫不分） */
 function addPromptWord(w) {
   const box = F("prompt");
@@ -834,10 +781,7 @@ function setMossEdit(on) {
     }
   }
   // 取消「照指令改圖」：A2R 那幾條沒有 edit 編碼不會有作用，一起收掉，避免以為還開著
-  if (!on) {
-    S.loras = S.loras.filter((x) => !MOSS_A2R.some((a) => a.is(x.name)) && !MOSS_CHARREF.is(x.name));
-    if (F("mossTask")) F("mossTask").value = "";
-  }
+  if (!on) S.loras = S.loras.filter((x) => !MOSS_A2R.some((a) => a.is(x.name)));
   renderLoras();
   syncA2R();
   familyUI();
@@ -903,6 +847,25 @@ function syncAccel() {
 }
 
 // 換模型：負面詞若還是某個模型的預設值，就換成新模型的預設（自己改過的不動）；換家族時圖生圖重繪幅度也換成建議值
+// ---------------------------------------------------------------- 原圖／結果對照滑桿
+/** 設定分割線位置（0–100） */
+function cmpPct(v) {
+  const pct = Math.max(0, Math.min(100, v));
+  F("win").style.setProperty("--cmp", `${pct}%`);
+  F("cmpBar").setAttribute("aria-valuenow", String(Math.round(pct)));
+}
+
+/** 開／關對照：要同時有輸入圖與結果圖才有意義 */
+function cmpSet(on) {
+  const ok = !!on && S.mode === "img2img" &&
+    !!F("viewImg")?.getAttribute("src") && !!F("initImg")?.getAttribute("src");
+  if (on && !ok) toast("要有一張輸入圖和一張結果圖才能對照", "err");
+  F("cmpImg").src = ok ? F("initImg").src : "";
+  F("cmp").hidden = !ok;
+  F("cmpBtn").setAttribute("aria-pressed", String(ok));
+  if (ok) cmpPct(50);
+}
+
 /** 照目前寬高的比例，把長邊改成指定像素（對齊到家族的倍數，H3／Qwen 是 32，其他 16） */
 function longEdgeApply() {
   const le = +F("longEdge").value;
@@ -1233,14 +1196,15 @@ function familyUI() {
   F("denoiseBox").hidden = !(S.mode === "inpaint" || (S.mode === "img2img" && !multiActive));
   F("denoiseHint").textContent = (q ? MODE_HINT_Q : mm ? MODE_HINT_MM : fam() === "moss" ? MODE_HINT_M : MODE_HINT)[S.mode] || "";
   // MOSS 子模式（2026-12-05）：模式列下面的子導航決定顯示哪一列，左欄只留「加速」
+  F("cmpBtn").hidden = S.mode !== "img2img";
+  if (S.mode !== "img2img" && !F("cmp").hidden) cmpSet(false);
   const mossImg = fam() === "moss" && S.mode === "img2img";
   F("mossSubSeg").hidden = !mossImg;
   const sub = mossImg ? mossSubCur() : "plain";
-  F("mossEditRow").hidden = !mossImg || sub === "pose";
+  F("mossEditRow").hidden = !mossImg;
   F("mossA2RRow").hidden = !mossImg || sub !== "a2r";
-  F("mossTaskRow").hidden = !mossImg || !(sub === "character" || sub === "outfit");
   F("mossEditFmtRow").hidden = !mossImg || !editOn();
-  if (mossImg) { syncA2R(); syncMossTask(); syncMossSub(); }
+  if (mossImg) { syncA2R(); syncMossSub(); }
   if (editOn()) F("denoiseHint").textContent = "照指令改圖：輸入圖只當參考，從空白重畫（重繪固定 1）。提示詞寫要怎麼改，例如「把外套改成紅色，其他保持不變」。";
   pe.refreshTask();
   renderLocked();
@@ -1739,7 +1703,7 @@ const FORM_IDS = ["mmRatio", "mmMp", "mmTiled", "mmTe", "mmPe", "prompt", "negat
   "hiresOn", "hiresScale", "hiresDenoise", "hiresUpscaler", "ctrlOn", "ctrlType", "ctrlPre", "ctrlStr", "ctrlEnd", "ctrlInvert", "ctrlMossDepth", "ctrlMossColor", "mossTe", "model", "steps", "cfg", "sampler", "scheduler", "turboLora", "seed", "count", "refPixels",
   "stripEngine", "stripTarget", "stripKeep", "stripRefine", "stripDenoise", "stripMerge", "stripExtra", "stripTags", "sheetEngine", "sheetReq",
   "opTop", "opBottom", "opLeft", "opRight", "opFeather", "autoDetail", "detailDenoise", "batchLines",
-  "ipSoft", "fdOn", "fdMax", "fdDenoise", "longEdge", "mossTask", "mossEditFmt"];
+  "ipSoft", "fdOn", "fdMax", "fdDenoise", "longEdge", "mossEditFmt"];
 
 // 網頁剛打開時，模型、取樣器這些下拉選單還沒有選項（要等 onState 讀到清單）。
 // 這時套進去的值先記在這裡，存表單時照用；不然會存成空字串，重新整理後模型被換回預設、步數卻留著
