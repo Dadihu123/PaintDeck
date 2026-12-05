@@ -156,3 +156,17 @@ test('漫改真人：只掛自己那條 LoRA（拿掉 chinoll）＋照工作流�
   assert.match(seg('a2r6000'), /steps: 25, cfg: 3, sampler: "euler", scheduler: "simple"/);
   assert.match(seg('realism'), /steps: 40, cfg: 3, sampler: "euler", scheduler: "simple"/);
 });
+
+test('關加速時：掛了漫改真人就回它的工作流步數（Realism 40），沒有才回模型預設 25', () => {
+  const fn = src.slice(src.indexOf('function setMossAccel('), src.indexOf('// 下拉與狀態同步'));
+  assert.match(fn, /const task = a2rCur\(\);/);
+  assert.match(fn, /F\("steps"\)\.value = task\.steps;/);
+  assert.match(fn, /pick\("scheduler", task\.scheduler\);/);
+  assert.match(fn, /F\("steps"\)\.value = MOSS_STEPS_NORMAL;/);
+  // 後端：加速 LoRA 一律排最後
+  const g = fs.readFileSync(path.join(__dirname, '../src-tauri/src/graphs.rs'), 'utf8');
+  assert.match(g, /fn is_speed_lora\(l: &Value\) -> bool/);
+  assert.match(g, /let \(slow, speed\): \(Vec<&Value>, Vec<&Value>\) = ls\.iter\(\)\.partition\(\|l\| !is_speed_lora\(l\)\);/);
+  assert.match(g, /for l in slow\.into_iter\(\)\.chain\(speed\)/);
+  assert.match(g, /fn speed_lora_always_last\(\)/);
+});

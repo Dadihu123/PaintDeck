@@ -864,6 +864,7 @@ function setMossA2R(id) {
   // 不然兩條模型補丁互相打架，而且 moss_edit_format 的 auto 會被 chinoll 帶去 Moss-Image-Edit 版面（A2R 是 ai-toolkit）
   S.loras = S.loras.filter((x) => !MOSS_A2R.some((a) => a.is(x.name)) && !MOSS_EDIT.is(x.name));
   if (!pick) {
+    // 取消漫改真人＝回 MOSS 模型預設
     F("steps").value = MOSS_STEPS_NORMAL;
     F("cfg").value = 3;
     pick("scheduler", "sgm_uniform");
@@ -969,11 +970,19 @@ function setMossAccel(id) {
   const before = accelCur();
   S.loras = S.loras.filter((x) => !accelOf(x.name));
   if (!pick) {
-    // 關掉＝回到 MOSS 官方預設（25 步、CFG 3、euler＋sgm_uniform）；不要記住「上次是多少」，
-    // 那樣從別的加速檔切回來會卡在奇怪的值
-    F("steps").value = MOSS_STEPS_NORMAL;
-    F("cfg").value = 3;
-    pick("sampler", "euler"); pick("scheduler", "sgm_uniform");
+    // 關加速＝回到「這張圖該有的預設」：掛了漫改真人就回它的工作流參數（Realism 40 步／CFG 3／euler+simple），
+    // 沒有才回 MOSS 模型預設（25 步／CFG 3／euler+sgm_uniform）
+    const task = a2rCur();
+    if (task) {
+      F("steps").value = task.steps;
+      F("cfg").value = task.cfg;
+      pick("sampler", task.sampler);
+      pick("scheduler", task.scheduler);
+    } else {
+      F("steps").value = MOSS_STEPS_NORMAL;
+      F("cfg").value = 3;
+      pick("sampler", "euler"); pick("scheduler", "sgm_uniform");
+    }
     renderLoras(); syncAccel(); modelHint(); save();
     return;
   }

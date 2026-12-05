@@ -612,6 +612,14 @@ impl Graph {
 /// LLLite：(patch 檔名, 控制圖, 遮罩, 強度, 開始, 結束)
 type Lllite = (&'static str, Ref, Option<Ref>, f64, f64, f64);
 
+/// 這顆 LoRA 是不是「加速／步數」類（DMD、4/8/16 步蒸餾）
+fn is_speed_lora(l: &Value) -> bool {
+    let n = l.get("name").and_then(Value::as_str).unwrap_or("").to_lowercase();
+    ["4step", "8step", "12step", "16step", "8-steps", "speed_dmd", "dmd", "lightning", "spectrum"]
+        .iter()
+        .any(|k| n.contains(k))
+}
+
 fn model_chain(g: &mut Graph, p: &Value, lll: Vec<Lllite>) -> Ref {
     let model_name = s(p.get("model"), "");
     if g.sdxl() {
@@ -646,7 +654,11 @@ fn model_chain(g: &mut Graph, p: &Value, lll: Vec<Lllite>) -> Ref {
         }
     }
     if let Some(Value::Array(ls)) = p.get("loras") {
-        for l in ls {
+        // 順序保證（2026-12-05）：加速／步數 LoRA 一律排最後——它把整個模型換成分步蒸餾版，
+        // 放最後才是在「已經調好的模型」上面套；使用者之前跑得好、速度也對的那張圖（16step 掛在最後）就是這個順序。
+        // 其他 LoRA（風格、滑桿、漫改真人、通用編輯）照介面給的順序，不動。
+        let (slow, speed): (Vec<&Value>, Vec<&Value>) = ls.iter().partition(|l| !is_speed_lora(l));
+        for l in slow.into_iter().chain(speed) {
             let enabled = l.get("enabled").map(|v| truthy(Some(v))).unwrap_or(true);
             let st = f(l.get("strength"), 1.0);
             if enabled && st != 0.0 {
@@ -2573,6 +2585,40 @@ mod tests {
             assert_eq!(prompt["summary"], json!({"caption": "cup"}));
             assert_eq!(prompt["items"], json!([{"label": "object", "caption": "cup", "bbox": [-64, -128, 64, 128]}]));
         }
+    }
+
+    #[test]
+    fn speed_lora_always_last() {
+        // 加速 LoRA 不管介面怎麼排，建圖時一律排最後（其他 LoRA 保持原本順序）
+        let dir = std::env::temp_dir();
+        let img = dir.join("aw_test_speed_order.png");
+        image::RgbImage::new(512, 512).save(&img).unwrap();
+        let p = json!({"mode": "img2img", "family": "moss", "model": "m.safetensors", "prompt": "x", "negative": "",
+                       "seed": 1, "steps": 8, "cfg": 1, "sampler": "euler", "scheduler": "simple",
+                       "init_image": "aw_test_speed_order.png", "denoise": 0.6,
+                       "loras": [
+                           {"name": "moss/Excellent-Loras/加速LoRA/lodestones-8-steps-dmd2-lora.safetensors", "strength": 1.0},
+                           {"name": "moss/vibrant_style.safetensors", "strength": 1.0},
+                           {"name": "moss/moss_realism_transform.safetensors", "strength": 1.0}
+                       ]});
+        let (n, _) = build(&p, &dir, 0).unwrap();
+        let mut applied: Vec<(i64, String)> = n
+            .iter()
+            .filter(|(_, v)| v["class_type"] == "LoraLoaderModelOnly")
+            .map(|(k, v)| {
+                (
+                    k.parse::<i64>().unwrap_or(0),
+                    v["inputs"]["lora_name"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect();
+        applied.sort();
+        let names: Vec<&str> = applied.iter().map(|(_, nm)| nm.as_str()).collect();
+        assert_eq!(names.len(), 3, "{names:?}");
+        assert!(names[0].contains("vibrant_style"), "風格 LoRA 照介面順序先套：{names:?}");
+        assert!(names[1].contains("realism"), "漫改真人第二：{names:?}");
+        assert!(names[2].contains("lodestones-8-steps"), "加速一律最後：{names:?}");
+        let _ = std::fs::remove_file(img);
     }
 
     #[test]
