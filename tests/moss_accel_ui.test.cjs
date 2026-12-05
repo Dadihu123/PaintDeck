@@ -142,15 +142,17 @@ test('漫改真人：只掛自己那條 LoRA（拿掉 chinoll）＋照工作流�
   const fn = src.slice(src.indexOf('function setMossA2R('), src.indexOf('function syncA2R('));
   // 掛 A2R 時把通用編輯 LoRA 一起濾掉（參考工作流只有一條 LoRA，兩條會打架、版面還會被猜錯）
   assert.match(fn, /S\.loras = S\.loras\.filter\(\(x\) => !MOSS_A2R\.some\(\(a\) => a\.is\(x\.name\)\) && !MOSS_EDIT\.is\(x\.name\)\);/);
-  // 取樣參數照工作流，但加速檔優先
-  assert.match(fn, /const acc = accelCur\(\);/);
-  assert.match(fn, /if \(!acc\) \{\n    if \(pick\.steps\) F\("steps"\)\.value = pick\.steps;/);
-  assert.match(fn, /acc\.id === "4"/);
+  // 取樣參數照工作流，並把加速 LoRA 拿掉（CFG 1 會讓轉寫實失效）
+  assert.match(fn, /if \(accelCur\(\)\) \{/);
+  assert.match(fn, /S\.loras = S\.loras\.filter\(\(x\) => !accelOf\(x\.name\)\);/);
+  assert.match(fn, /if \(pick\.steps\) F\("steps"\)\.value = pick\.steps;/);
   // 版面：ai-toolkit（auto 時才改）
   assert.match(fn, /F\("mossEditFmt"\)\.value === "auto"\) F\("mossEditFmt"\)\.value = "ai-toolkit"/);
-  // 互斥整理：有 A2R 就不留 chinoll
-  assert.match(src, /function sanitizeMossLoras\(\)/);
-  assert.match(src, /if \(a2rCur\(\)\) \{\n    const before = S\.loras\.length;\n    S\.loras = S\.loras\.filter\(\(x\) => !MOSS_EDIT\.is\(x\.name\)\);/);
+  // 互斥整理：有 Realism／A2R 就不留 chinoll、不吃加速 LoRA、重繪拉回 1
+  const san = src.slice(src.indexOf('function sanitizeMossLoras('), src.indexOf('function syncMossSub('));
+  assert.match(san, /S\.loras = S\.loras\.filter\(\(x\) => !MOSS_EDIT\.is\(x\.name\)\);/);
+  assert.match(san, /if \(accelCur\(\)\) \{/);
+  assert.match(san, /F\("denoise"\)\.value = 1;/);
   // 三個工作流的實測參數
   const seg = (id) => src.slice(src.indexOf(`id: "${id}"`), src.indexOf(`id: "${id}"`) + 320);
   assert.match(seg('a2r6000'), /steps: 25, cfg: 3, sampler: "euler", scheduler: "simple"/);
