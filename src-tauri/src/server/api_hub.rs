@@ -189,23 +189,43 @@ fn mark_installed(items: &mut [Value], have: &HashSet<String>) {
     for it in items.iter_mut() {
         let mut any = false;
         if let Some(vs) = it["versions"].as_array_mut() {
-            for v in vs {
-                let files: Vec<&Value> = v["files"].as_array().into_iter().flatten().collect();
-                let models: Vec<&Value> = files.iter().copied().filter(|f| civitai_modelish(f)).collect();
-                // 每個檔案各自標 installed：介面要依「選中的那個檔案」決定能不能下載
+            for v in vs.iter_mut() {
+                // 先用不可變借用算出每個檔案的狀態，再可變寫回（借用不能重疊）
+                let (per_file, present, total) = {
+                    let files: Vec<&Value> = match v["files"].as_array() {
+                        Some(a) => a.iter().collect(),
+                        None => Vec::new(),
+                    };
+                    let per_file: Vec<bool> = files
+                        .iter()
+                        .map(|f| f["name"].as_str().is_some_and(|n| have.contains(&n.to_lowercase())))
+                        .collect();
+                    // 「模型檔」＝非文字編碼器／VAE；一個都沒有就退回 primary（或整個版本只有一個檔）
+                    let mut idx: Vec<usize> = files
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, f)| civitai_modelish(f))
+                        .map(|(k, _)| k)
+                        .collect();
+                    if idx.is_empty() {
+                        idx = files
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, f)| f["primary"] == true || files.len() == 1)
+                            .map(|(k, _)| k)
+                            .collect();
+                    }
+                    let present = idx.iter().filter(|k| per_file.get(**k).copied().unwrap_or(false)).count();
+                    (per_file, present, idx.len())
+                };
                 if let Some(fs) = v["files"].as_array_mut() {
-                    for f in fs.iter_mut() {
-                        let hit = f["name"].as_str().is_some_and(|n| have.contains(&n.to_lowercase()));
-                        f["installed"] = json!(hit);
+                    for (k, f) in fs.iter_mut().enumerate() {
+                        f["installed"] = json!(per_file.get(k).copied().unwrap_or(false));
                     }
                 }
-                let has = |f: &&Value| f["name"].as_str().is_some_and(|n| have.contains(&n.to_lowercase()));
-                let pool: Vec<&Value> = if models.is_empty() { files.clone() } else { models.clone() };
-                let present = pool.iter().filter(|f| has(f)).count();
-                let all = !pool.is_empty() && present == pool.len();
-                // installed＝這個版本「至少有一個」模型檔在（使用者要看得出來「已有」）；
-                // partial＝只有一部分（例如只裝了 int8、沒有 bf16）→ 介面顯示「已安裝（部分）」。
+                // installed＝至少一個（介面要看得到「已有」）；partial＝只有一部分（例如只有 int8）
                 let hit = present > 0;
+                let all = total > 0 && present == total;
                 v["installed"] = json!(hit);
                 v["installed_all"] = json!(all);
                 v["installed_partial"] = json!(hit && !all);
