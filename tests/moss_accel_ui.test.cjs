@@ -183,9 +183,14 @@ test('切換漫改真人時：觸發詞與下拉同步不會被渲染錯誤吃�
   assert.match(src, /window\.addEventListener\("error", \(e\) => surfaceError\(e\.message\)\)/);
 });
 
-test('不准用區域變數 pick（會遮住全域的 pick() 選單設定函式）', () => {
-  assert.doesNotMatch(src, /const pick = /, '區域變數請用 item 之類的名字');
-  // 全域函式仍在使用（例如 pick("scheduler", …)）
+test('區域變數不准遮住全域函式（pick／el／api／toast…）', () => {
+  // 這類遮蔽不會被 node --check 抓到，只有執行到那一行才炸（pick is not a function）
+  // 注意：save 是模組層級的 const（本身就是全域），不在這裡檢查
+  const globals = ["pick", "renderLoras", "syncA2R", "syncAccel", "setMode", "num", "fam"];
+  for (const g of globals) {
+    assert.doesNotMatch(src, new RegExp(`const ${g} = `), `區域變數 ${g} 會遮住全域函式`);
+    assert.doesNotMatch(src, new RegExp(`let ${g} = `), `區域變數 ${g} 會遮住全域函式`);
+  }
   assert.match(src, /pick\("scheduler", item\.scheduler\)/);
   assert.match(src, /if \(!item\) \{/);
 });
