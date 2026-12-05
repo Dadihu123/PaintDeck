@@ -312,8 +312,12 @@
 
   <div class="dock-grp" data-dock="lora">
     <section class="group">
-      <div class="lbl" data-silk="CART">LoRA 卡匣<button class="act" id="addLora" type="button">＋插入</button></div>
+      <div class="lbl" data-silk="CART">LoRA 卡匣<button class="act lora-fold" id="loraFold" type="button" aria-controls="loraFoldWrap" aria-expanded="false" title="這些 LoRA 是別的底模用的，先收起來（不會刪掉；切回那個底模就會自己回來）。點一下展開／收起" hidden>（0 個不適用）</button><button class="act" id="addLora" type="button">＋插入</button></div>
       <div id="loraStack" class="lora-stack"><div class="muted sm">沒有使用 LoRA</div></div>
+      <div id="loraFoldWrap" class="lora-fold-box" hidden>
+        <div class="muted sm">收起的不會刪掉：切回它們的底模，就會自己回到上面。</div>
+        <div id="loraFoldStack" class="lora-stack"></div>
+      </div>
       <div class="trig-chips" id="trigChips" hidden><span class="sub">觸發詞（點一下加入／移除提示詞；亮的＝已經在提示詞裡；一整組的可以單顆點，也可以按「整組」）</span><div class="chips" id="trigList"></div></div>
     </section>
   </div>

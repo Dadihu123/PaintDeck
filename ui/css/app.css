@@ -508,6 +508,12 @@ details.pe textarea, details.pe input[type=text] { font: 13px/1.5 var(--f-ui); }
 .lora-tip { position: fixed; z-index: 9999; pointer-events: none; display: flex; border-radius: 6px; overflow: hidden; background: var(--key-dark); box-shadow: 0 6px 24px rgba(0,0,0,.55); }
 .lora-tip img { display: block; max-width: inherit; max-height: inherit; object-fit: contain; }
 .lora-item.two .fn { font: 10.5px/1.3 var(--f-data); color: var(--label-dim); overflow-wrap: anywhere; font-weight: 400; }
+/* 別的底模用的 LoRA：卡匣只列能用的，其餘收在標題旁那顆「（N 個不適用）」裡（S.loras 不動，切回那個底模就自己回來）。
+   展開時沿用 .lora-item 與 .mismatch：照樣劃掉、半透明。 */
+.lbl .act.lora-fold { color: var(--label-dim); text-decoration-color: var(--label-dim); white-space: nowrap; }
+.lbl .act.lora-fold[aria-expanded="true"] { color: var(--label); text-decoration-color: var(--acc); }
+.lora-fold-box { margin-top: 8px; }
+.lora-fold-box > .muted { padding: 0 2px 6px; }
 .trig-chips .chips { margin-top: 4px; }
 /* 一整組的觸發詞：自己佔一行，框起來；「整組」只有一部分在提示詞裡時畫橘色外框 */
 .trig-group { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 6px; border: 1px dashed var(--key-side); border-radius: 4px; }

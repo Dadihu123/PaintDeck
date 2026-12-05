@@ -507,6 +507,8 @@ export function init() {
 
   // LoRA
   F("addLora").onclick = () => loras.openPicker((l, triggers) => addLora(l, triggers), pickerFam(), { multi: true, have: new Set(S.loras.map((x) => x.name)) });
+  // 卡匣標題旁那顆「（N 個不適用）」：點一下展開／收起被收起來的 LoRA（只是顯示，S.loras 不動）
+  F("loraFold").onclick = () => { loraFoldOpen = !loraFoldOpen; renderLoras(); };
 
   // 種子、提示詞庫的整套設定
   F("seedRandom").onclick = () => { F("seed").value = ""; save(); };
@@ -1119,11 +1121,8 @@ function familySwitch() {
   if (S.family && S.family !== f) {
     if (S.mode === "img2img") { F("denoise").value = f === "qwen21" || f === "mmimage" ? 1 : 0.6; F("denoiseOut").textContent = F("denoise").value; }
   }
-  if ((S.family && S.family !== f) || wfChanged) {
-    const off = S.loras.filter(mismatch).length;
-    if (off) toast(`清單裡有 ${off} 個 LoRA 不適用這個模型，生成時會略過（劃掉的那幾個）`);
-    renderLoras();
-  }
+  // 不適用的 LoRA 會收進卡匣的摺疊區，標題旁就有數量：不再另外跳提示（重複講同一件事）
+  if ((S.family && S.family !== f) || wfChanged) renderLoras();
   if (S.family !== f) {
     if (f === "mmimage") { mmDimensions(); mmDefaultPe(); }
     syncSize();
@@ -1741,6 +1740,25 @@ function safeRenderLoras() {
   }
 }
 
+// 摺疊區展不展開（純介面狀態，不進存檔；底模一切換就重畫，展開與否沿用）
+let loraFoldOpen = false;
+
+/** 卡匣的摺疊區（別的底模用的 LoRA）：標題旁的數量、展開狀態、被收起的卡片；數量 0 就整個收起來 */
+function paintLoraFold(folded, rowOf) {
+  const n = folded.length;
+  const btn = $("#loraFold"), wrap = $("#loraFoldWrap"), stack = $("#loraFoldStack");
+  if (!n) loraFoldOpen = false;
+  if (btn) {
+    btn.hidden = !n;
+    btn.textContent = n ? `（${n} 個不適用）` : "";
+    btn.setAttribute("aria-expanded", n && loraFoldOpen ? "true" : "false");
+  }
+  if (wrap) wrap.hidden = !(n && loraFoldOpen);
+  if (!stack) return;
+  stack.replaceChildren();
+  if (n && loraFoldOpen) for (const { l, i } of folded) stack.append(rowOf(l, i));
+}
+
 function renderLoras() {
   // 開關官方 Turbo LoRA 會換排程：步數、CFG 跟著改（第一次只記下狀態，不蓋掉存檔裡的設定）
   const ot = isOfficialTurbo();
@@ -1752,9 +1770,10 @@ function renderLoras() {
   box.innerHTML = "";
   loras.hideHoverPreview();
   renderTrig();
-  if (!S.loras.length) return box.append(el("div", { class: "muted sm" }, "沒有使用 LoRA"));
+  if (!S.loras.length) { paintLoraFold([], null); return box.append(el("div", { class: "muted sm" }, "沒有使用 LoRA")); }
   const meta = Object.fromEntries((app.state?.models?.loras || []).map((x) => [x.name, x]));
-  S.loras.forEach((l, i) => {
+  /** 一顆 LoRA 的兩行卡；i 是它在 S.loras 裡的位置（✕ 要靠它移除） */
+  const rowOf = (l, i) => {
     const bad = mismatch(l);
     const note = bad
       ? (fam() === "custom"
@@ -1783,8 +1802,15 @@ function renderLoras() {
       note ? el("div", { class: "lora-note" + (S.openNotes.has(l.name) ? " open" : ""), title: "點一下展開／收合",
         onclick: (e) => { S.openNotes.has(l.name) ? S.openNotes.delete(l.name) : S.openNotes.add(l.name); e.currentTarget.classList.toggle("open"); } }, note) : null);
     loras.hoverPreview(row.querySelector(".nmw"), meta[l.name]);
-    box.append(row);
-  });
+    return row;
+  };
+  // 卡匣裡只畫目前底模能用的；不能用的收進摺疊區。S.loras 一律保持完整（不刪、不重建），
+  // 切回那個底模時 mismatch 變 false，同一筆就會自己回到卡匣——這就是「常駐」的關鍵。
+  const canUse = [], folded = [];
+  S.loras.forEach((l, i) => (mismatch(l) ? folded : canUse).push({ l, i }));
+  for (const { l, i } of canUse) box.append(rowOf(l, i));
+  if (!canUse.length) box.append(el("div", { class: "muted sm" }, `沒有能用的 LoRA（${folded.length} 個是別的底模用的，已收起）`));
+  paintLoraFold(folded, rowOf);
 }
 
 // ---------------------------------------------------------------- 提示詞工具
