@@ -113,7 +113,7 @@ test('MOSS 子導航：兩顆、排在任務鈕後面、只在 MOSS 圖生圖出
   assert.doesNotMatch(src, /mossTaskRow|function setMossTask|syncMossTask|MOSS_CHARREF/);
   // Tauri：拖放要交給網頁（否則 HTML5 drop 永遠收不到）
   const mainRs = fs.readFileSync(path.join(__dirname, '../src-tauri/src/main.rs'), 'utf8');
-  assert.match(mainRs, /\.drag_drop_enabled\(false\)/);
+  assert.match(mainRs, /\.disable_drag_drop_handler\(\)/);
 });
 
 test('原圖／結果對照滑桿：接線與顯示條件', () => {

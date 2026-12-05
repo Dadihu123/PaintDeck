@@ -109,9 +109,10 @@ fn main() {
                 .title(TITLE)
                 .inner_size(1440.0, 900.0)
                 .min_inner_size(1000.0, 640.0)
-                // 拖放交給網頁：Tauri 預設（true）會由原生層截走，HTML5 的 dragover／drop 收不到，
-                // 結果「拖圖片進來」永遠沒反應（貼上、選檔案正常）。全站沒有任何地方用原生 file-drop。
-                .drag_drop_enabled(false)
+                // 拖放交給網頁（Tauri 2.12 的正式寫法）：WebView2 的拖放處理器預設由 Tauri 接手，
+                // HTML5 的 dragover／drop 就收不到，「拖圖片進來」永遠沒反應（貼上、選檔案正常）。
+                // 官方註解：Windows 上要關掉它才能用 HTML5 拖放。全站沒有地方用原生 DragDropEvent。
+                .disable_drag_drop_handler()
                 .decorations(false)
                 .center()
                 // 內建伺服器以外的網址（Civitai、ComfyUI 節點介面…）交給預設瀏覽器，不在這個視窗裡換頁
