@@ -127,4 +127,8 @@ test('原圖／結果對照滑桿：接線與顯示條件', () => {
   assert.match(src, /e\.key === "ArrowLeft"/);
   const css = fs.readFileSync(path.join(__dirname, '../ui/css/app.css'), 'utf8');
   assert.match(css, /\.cmp img \{[^}]*clip-path: inset\(0 calc\(100% - var\(--cmp, 50%\)\) 0 0\)/);
+  // 迴歸：這張圖也是 .win img 的子孫，被 display:none 吃過一次（只剩滑桿、沒有疊圖）
+  assert.match(css, /\.cmp img \{[^}]*display: block;/);
+  // 開對照要切到結果視圖（輸入圖視圖下 #viewImg 是 visibility:hidden，會變成原圖比原圖）
+  assert.match(src, /if \(!F\("initDrop"\)\.hidden\) F\("viewSrc"\)\.querySelector\('\[data-v="result"\]'\)\?\.click\(\);/);
 });

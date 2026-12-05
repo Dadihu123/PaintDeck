@@ -344,6 +344,10 @@ export function init() {
   });
   F("initPick").onclick = async () => { const f = await pickFile(); if (f) setInitFile(f); };
   F("cmpBtn").onclick = () => cmpSet(F("cmp").hidden);
+  // 切回輸入圖視圖時，對照沒有意義（兩張都是原圖），直接關掉
+  F("viewSrc").addEventListener("click", (e) => {
+    if (e.target.closest('[data-v="input"]') && !F("cmp").hidden) cmpSet(false);
+  });
   F("cmpBar").addEventListener("keydown", (e) => {
     const cur = parseFloat(F("win").style.getPropertyValue("--cmp")) || 50;
     if (e.key === "ArrowLeft") { e.preventDefault(); cmpPct(cur - 2); }
@@ -863,7 +867,12 @@ function cmpSet(on) {
   F("cmpImg").src = ok ? F("initImg").src : "";
   F("cmp").hidden = !ok;
   F("cmpBtn").setAttribute("aria-pressed", String(ok));
-  if (ok) cmpPct(50);
+  if (ok) {
+    // 對照是「左原圖／右新圖」：必須在結果視圖（輸入圖視圖下 #viewImg 被 visibility:hidden，
+    // 兩張都變原圖，看起來就像沒作用）
+    if (!F("initDrop").hidden) F("viewSrc").querySelector('[data-v="result"]')?.click();
+    cmpPct(50);
+  }
 }
 
 /** 照目前寬高的比例，把長邊改成指定像素（對齊到家族的倍數，H3／Qwen 是 32，其他 16） */

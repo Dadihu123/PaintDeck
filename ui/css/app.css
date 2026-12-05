@@ -2536,7 +2536,9 @@ html.solo .side-nav { display: none; }
 /* 原圖／結果對照（2026-12-05）：疊在觀景窗上，用 --cmp 控制左邊露出多少 */
 #win { position: relative; }
 .cmp { position: absolute; inset: 0; pointer-events: none; }
-.cmp img { width: 100%; height: 100%; object-fit: contain; object-position: center;
+/* 注意：這張也是 .win img 的子孫，會被上面的 display:none（靠 .on 顯示）吃掉，所以這裡要明寫 display/定位 */
+.cmp img { position: absolute; inset: 0; display: block; width: 100%; height: 100%;
+  object-fit: contain; object-position: center;
   clip-path: inset(0 calc(100% - var(--cmp, 50%)) 0 0); }
 .cmp-bar { position: absolute; top: 0; bottom: 0; left: var(--cmp, 50%); width: 2px; margin-left: -1px;
   background: #fff; box-shadow: 0 0 6px rgba(0,0,0,.7); pointer-events: auto; cursor: ew-resize; }
