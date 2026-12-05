@@ -1,6 +1,6 @@
 // 訓練頁（煉 LoRA）：六步精靈。每一步後端都先自動做好，這裡給人看一眼、想改就改。
 // 後端：/api/train/*（server\api_train.rs、train_run.rs）；設計：design\訓練台_設計.md
-import { el, api, toast, copyText } from "./util.js";
+import { el, api, toast, copyText, fileB64 } from "./util.js";
 import { app } from "./state.js";
 import { openCloudSettings } from "./agent.js";
 import * as gen from "./gen.js";
@@ -255,7 +255,8 @@ function step1() {
 }
 
 // ---------------------------------------------------------------- 2 訓練圖
-const toB64 = (file) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(",")[1] || ""); r.onerror = () => rej(r.error); r.readAsDataURL(file); });
+// 讀失敗丟 FileReader 原本的錯誤（跟其他頁不同，保留原行為）
+const toB64 = (file) => fileB64(file, { rawError: true });
 
 async function addFiles(files) {
   const id = pid();
@@ -302,7 +303,7 @@ function step2() {
       tags.length ? el("span", { class: "tr-flag" }, tags.join("・")) : null,
       el("div", { class: "tr-img-bar" },
         el("button", { type: "button", disabled: lock, title: im.off ? "勾回來" : "先不用這張（不會刪）", onclick: async () => setView(await call(`/api/train/${p.id}/images/set`, { files: [im.file], off: !im.off })) }, im.off ? "不用" : "用"),
-        el("button", { type: "button", disabled: lock, title: "從專案移除（原圖不會動）", onclick: async () => { const v = await call(`/api/train/${p.id}/images/remove`, { files: [im.file] }); if (v) { setView(v); loadList().then(renderList); } } }, "✕")));
+        el("button", { type: "button", disabled: lock, title: "從專案移除（原圖不會動）", onclick: async () => { const v = await call(`/api/train/${p.id}/images/remove`, { files: [im.file] }); if (v) { if (v.remove_failed?.length) toast(`這幾張沒移掉（檔案可能被別的程式開著），還留在專案裡：${v.remove_failed.join("、")}`, "err"); setView(v); loadList().then(renderList); } } }, "✕")));
   }));
   const sug = rep.suggest || [0, 0];
   return [
@@ -369,7 +370,7 @@ function step3() {
 
 // ---------------------------------------------------------------- 4 參數
 async function loadAuto(level) {
-  const id = pid();
+  const id = pid(), req = openRequest;
   const r = await call(`/api/train/${id}/params?level=${level}`);
   if (!r || id !== pid() || (r.engine === "kohakumoss") !== (cur().engine === "kohakumoss")) return;
   S.auto = r;
@@ -382,8 +383,12 @@ async function loadAuto(level) {
     return;
   }
   // 還沒存過就先存自動算的，之後使用者改什麼存什麼
-  if (!cur().params) setView(await call(`/api/train/${pid()}`, { level, params: {}, samples: r.samples }));
-  else render();
+  if (!cur().params) {
+    const v = await call(`/api/train/${id}`, { level, params: {}, samples: r.samples });
+    // 寫回期間切到別的專案（或重新開了專案）：舊回應不能合進現在的畫面（比照上面 Kohaku 分支）
+    if (id !== pid() || req !== openRequest) return;
+    setView(v);
+  } else render();
 }
 
 function step4() {
@@ -590,6 +595,7 @@ function step5() {
       detail = box("雲端顯卡", note("你的顯卡從哪來？"), sub,
         note("1. 按下面的按鈕在 Colab 開啟繪匣的筆記本，上方選單「執行階段 → 變更執行階段類型」選 T4 GPU，再按「執行階段 → 全部執行」。"),
         el("div", { class: "toolbar" }, el("button", { class: "akey", type: "button", onclick: () => window.open(COLAB_URL, "_blank", "noopener") }, "在 Colab 開啟筆記本")),
+        p.engine === "kohakumoss" ? note("MOSS 用 KohakuMoss 引擎：筆記本設定格要把 KOHAKUMOSS 勾起來（顯卡建議 L4 以上，裝引擎和下載權重要多等 10 分鐘左右）；沒勾的話按開始會跳錯誤，不會改用 ai-toolkit。") : null,
         note("2. 等最後一格印出網址和口令（第一次約 5～10 分鐘），貼到下面，按開始訓練。"),
         note("3. Colab 分頁要一直開著；關掉或閒置太久，Colab 會收回機器，訓練會中斷。免費 T4 只有 16GB：SDXL、Anima 可以煉，Qwen、MOSS、Krea 很勉強，H3 不行。"),
         el("label", { class: "tr-f" }, "網址", url), el("label", { class: "tr-f" }, "口令", tok),
@@ -653,7 +659,7 @@ function step5() {
         el("button", { class: "akey", type: "button", disabled: !f.modelscope, onclick: () => startTrain("modelscope", {}, "這一步只會在你的電腦上把資料集包成壓縮檔，不會上傳、不花錢。要包嗎？") }, ms ? "重新打包" : "打包資料集"),
         ms ? el("a", { class: "akey sm", href: ms.url, target: "_blank", rel: "noopener" }, "開魔塔訓練頁") : null));
   }
-  return [box("在哪煉", cards, p.engine === "kohakumoss" && S.target !== "local" ? note("雲端用 ai-toolkit 煉") : null, running ? el("div", { class: "tr-warn" }, "這個專案正在訓練，到最後一步看進度。") : null), detail];
+  return [box("在哪煉", cards, p.engine === "kohakumoss" && S.target !== "local" ? note(S.target === "cloud" && S.cloud === "colab" ? "Colab 可以用 KohakuMoss 煉（筆記本要勾 KOHAKUMOSS）；其他雲端用 ai-toolkit 煉" : "雲端用 ai-toolkit 煉") : null, running ? el("div", { class: "tr-warn" }, "這個專案正在訓練，到最後一步看進度。") : null), detail];
 }
 
 // ---------------------------------------------------------------- 6 訓練與驗收
@@ -668,7 +674,8 @@ function step6() {
   const every = p.params && p.params.steps && p.params.epochs ? Math.max(1, Math.floor(p.params.steps / p.params.epochs)) : 0;
   const strength = el("select", {}, ...[0.6, 0.7, 0.8, 0.9, 1.0].map((s) => el("option", { value: s, selected: s === 0.8 }, `強度 ${s}`)));
   const where = { local: "本機", remote: "自己的訓練機", ssh: "雲端主機（SSH）", runpod: "RunPod", civitai: "C 站" }[run.target] || "";
-  const isKohaku = p.engine === "kohakumoss" && run.engine === "kohakumoss" && run.target === "local";
+  const isKohaku = p.engine === "kohakumoss" && run.engine === "kohakumoss" && (run.target === "local" || run.target === "remote");
+  const kohakuLocal = isKohaku && run.target === "local"; // 遠端（Colab）不支援續訓
   const restart = () => startTrain(run.target,{wait_queue:S.waitQueue !== false},"要保留舊版本並重新開始一輪訓練嗎？");
   const head = box(`${where}・${stateName(prog.state)}${isKohaku ? `・第 ${run.run_no} 輪` : ""}`,
     isKohaku ? kohaku.progressRows(prog,S.checks) : null,
@@ -677,13 +684,13 @@ function step6() {
       el("span", { class: "vfd g", id: "trProgText" }, prog.total ? `${prog.step} / ${prog.total}${prog.loss != null ? `　loss ${Number(prog.loss).toFixed(4)}` : ""}` : prog.msg || ""),
       el("span", { class: "grow" }),
       running ? el("button", { class: "akey sm warn", type: "button", onclick: async () => { if (confirm("要停掉這次訓練嗎？已經存好的版本會留著。")) await call(`/api/train/${p.id}/stop`, {}); } }, "停止") : null,
-      running && isKohaku ? note("停止後可以按『接著煉』從最近一版接下去") : null,
-      isKohaku && !running && ["interrupted","error","stopped"].includes(prog.state) ? el("button",{class:"akey",type:"button",
+      running && kohakuLocal ? note("停止後可以按『接著煉』從最近一版接下去") : null,
+      kohakuLocal && !running && ["interrupted","error","stopped"].includes(prog.state) ? el("button",{class:"akey",type:"button",
         onclick:() => startTrain(run.target,{resume:true,wait_queue:S.waitQueue !== false},"要從最近一個完整存檔接著煉嗎？找不到存檔會開始新的一輪。")}, "接著煉") : null,
       !running && run.remote && run.remote.pod ? el("button", { class: "akey sm warn", type: "button", onclick: async () => { const r = await call(`/api/train/${p.id}/stop`, {}); if (r) { toast(r.msg || "好了"); open(p.id, 6); } } }, "關掉訓練機") : null,
       !running && ["detached", "interrupted", "error", "stopped"].includes(prog.state) ? el("button", { class: "akey sm", type: "button", onclick: () => { S.step = 5; render(); } }, prog.state === "detached" ? "回去接上" : "回去重來") : null),
     run.target === "ssh" && ["done", "stopped"].includes(prog.state) ? note(run.msg || prog.msg) : null,
-    !isKohaku && prog.state === "error" && (prog.msg || run.error) ? el("div", { class: "tr-warn" }, prog.msg || run.error) : null,
+    !kohakuLocal && prog.state === "error" && (prog.msg || run.error) ? el("div", { class: "tr-warn" }, prog.msg || run.error) : null,
     prog.state === "interrupted" ? el("div", { class: "tr-warn" }, "繪匣中途被關掉，這次訓練沒有跑完。已經存好的版本還在。") : null,
     prog.state === "detached" ? el("div", { class: "tr-warn" }, "訓練還在外面跑（或訓練機還開著、還在計費）。回上一步按開始就會接回去。") : null,
     (prog.log || []).length ? el("pre", { class: "tr-log", id: "trRunLog" }, prog.log.slice(-12).join("\n")) : null);
@@ -706,7 +713,7 @@ function step6() {
     })])) : null;
   return [
     head,
-    ...(isKohaku && prog.state === "error" ? [kohaku.errorPanel(p,{...run,...prog},{
+    ...(kohakuLocal && prog.state === "error" ? [kohaku.errorPanel(p,{...run,...prog},{
       check:() => { S.step = 5; S.target = "local"; render(); },retry:restart,
       economy:async () => {
         if (!confirm("改用 6GB 模式並重開一輪？會比較慢，之前存好的版本會保留。")) return;

@@ -27,13 +27,16 @@ pub async fn state(State(app): State<Shared>) -> ApiResult {
             ("text_encoders", "CLIPLoader", "clip_name"),
         ];
         for (k, node, field) in wanted {
-            match c.options(node, field).await {
+            match c.options_checked(node, field).await {
                 Ok(v) => {
                     models.insert(k.into(), Value::Array(v));
                 }
                 Err(e) => {
-                    models.insert("error".into(), json!(e.0));
-                    break;
+                    let disconnected = matches!(e, crate::comfy::ComfyGetError::Transport(_));
+                    models.entry("error").or_insert_with(|| json!(crate::comfy::ComfyError::from(e).0));
+                    if disconnected {
+                        break;
+                    }
                 }
             }
         }
@@ -383,11 +386,48 @@ fn mmimage_defaults(p: &mut Map<String, Value>) {
     }
 }
 
+async fn snapref_capabilities(comfy: &crate::comfy::Comfy) -> Result<Value, super::ApiError> {
+    let node = match comfy.object_info("SnapRefSimple").await {
+        Ok(node) => node,
+        Err(e) if e.0.contains("沒有 SnapRefSimple 節點") => Value::Null,
+        Err(e) => return Err(bad(format!("無法讀取 SnapRef 節點資訊：{e}"))),
+    };
+    let mut options = graphs::snapref_options(&node);
+    // 官方節點在權重資料夾為空時仍會列出這個檔名。
+    if options["adapters"] == json!(["snapref_v1a.safetensors"]) {
+        let loras = comfy.options("LoraLoader", "lora_name").await.map_err(|e| bad(e.0))?;
+        if !loras.contains(&options["adapters"][0]) { options["adapters"] = json!([]); }
+    }
+    Ok(options)
+}
+
+pub async fn snapref(State(app): State<Shared>) -> ApiResult {
+    ok(snapref_capabilities(&app.comfy).await?)
+}
+
+async fn prepare_snapref(app: &Shared, prep: &mut Prepared) -> Result<(), super::ApiError> {
+    if prep.flow.is_none() && prep.fam == ANIMA && prep.p.get("mode") == Some(&json!("multiref")) {
+        let comfy = prep.p.get("node").and_then(Value::as_str).and_then(|id| app.pool.get(id))
+            .unwrap_or_else(|| app.comfy.clone());
+        graphs::resolve_snapref(&mut prep.p, &snapref_capabilities(&comfy).await?).map_err(build_error)?;
+        let turbo = prep.p["model"].as_str().unwrap_or("").to_ascii_lowercase().contains("turbo");
+        for (k, v) in [("steps", json!(if turbo { 10 } else { 20 })), ("cfg", json!(if turbo { 1.0 } else { 4.5 }))] {
+            if prep.p.get(k).is_none_or(Value::is_null) { prep.p.insert(k.into(), v); }
+        }
+        for k in ["width", "height"] {
+            if prep.p.get(k).is_none_or(Value::is_null) { return Err(bad(format!("SnapRef 缺少輸出尺寸：{k}"))); }
+        }
+    }
+    Ok(())
+}
+
 fn validate_generation(app: &Shared, p: &mut Map<String, Value>) -> Result<(), super::ApiError> {
     let missing = missing_params(p);
     if missing.is_empty() { return Ok(()); }
     let model = p.get("model").and_then(Value::as_str).unwrap_or("");
-    if families::family_of(&app.paths.unet_roots(), model) == families::MMIMG {
+    let family = families::family_of(&app.paths.unet_roots(), model);
+    if family == ANIMA && p.get("mode") == Some(&json!("multiref")) { return Ok(()); }
+    if family == families::MMIMG {
         mmimage_defaults(p);
         return Ok(());
     }
@@ -646,12 +686,18 @@ fn prepare(app: &Shared, mut p: Map<String, Value>) -> Result<Prepared, super::A
         // 內建功能被使用者的工作流取代了（「取代內建功能」）：這個家族的這個模式有指定工作流組、而且組裡有這個模式
         if !video && flow.is_none() {
             let flows = settings::load(&paths.settings).get("feature_flows").cloned().unwrap_or(Value::Null);
-            if let Some(id) = image_wf::pick_flow(&flows, &fam, &mode, truthy(p.get("builtin"))) {
+            let builtin = truthy(p.get("builtin"));
+            if let Some(id) = image_wf::pick_flow(&flows, &fam, &mode, builtin) {
+                let needs_snapref = fam == ANIMA && mode == "multiref" && p.contains_key("snapref");
                 match image_wf::load(&image_wf::dir(&paths.data), id) {
                     Ok(set) if image_wf::has_mode(&set, &mode) => {
-                        p.insert("image_workflow".into(), json!(id));
-                        p.insert("wf_model_from_page".into(), json!(true));
-                        flow = Some(Flow::Image { set, mode: mode.clone() });
+                        if needs_snapref && !image_wf::has_multiref_snapref(&set) {
+                            eprintln!("取代內建功能：工作流組「{id}」的多圖參考沒有可用的受管 SnapRef 槽位，改用內建的");
+                        } else {
+                            p.insert("image_workflow".into(), json!(id));
+                            p.insert("wf_model_from_page".into(), json!(true));
+                            flow = Some(Flow::Image { set, mode: mode.clone() });
+                        }
                     }
                     // 工作流組被刪了、或那個模式被刪了：回到內建
                     _ => eprintln!("取代內建功能：找不到工作流組「{id}」的{}，改用內建的", image_wf::mode_name(&mode)),
@@ -750,7 +796,9 @@ pub async fn submit_jobs(
     }
     let mut p = p;
     resolve_mm_edit_model(app, &mut p).await?;
-    let Prepared { p, video, flow, fam, skipped, notes } = prepare(app, p)?;
+    let mut prep = prepare(app, p)?;
+    prepare_snapref(app, &mut prep).await?;
+    let Prepared { p, video, flow, fam, skipped, notes } = prep;
     // AI 改寫的 llama-server 在 GPU 上會占掉 5～6GB，ComfyUI 會爆顯存：先關掉（正在改寫就等它寫完）
     app.pe.release_for_generation().await;
     if video {
@@ -847,8 +895,9 @@ async fn submit_one(
 }
 
 /// POST /api/gen/export_graph {"params": 生成頁的參數, "save"?: true, "dir"?: 從哪個資料夾開始}：把內建功能（照這些參數）組成的節點圖加上槽位標記，
-/// 存成 ComfyUI 的 API 格式 JSON（anima_<模式>_<日期>.json）。不送進 ComfyUI。
-/// save：跳「另存新檔」讓使用者選位置 → {"ok", "path", "name", "mode", "family", "filled": 補了哪些佔位圖}｜{"cancelled": true}；沒給就照舊下載。
+/// ComfyUI 連得上（拿得到 /object_info）就存成 ComfyUI 畫布（UI）格式 JSON（anima_<模式>_<日期>.json，可直接放進 workflows 資料夾）；
+/// 連不上則退回 API 格式。不送進 ComfyUI。
+/// save：跳「另存新檔」讓使用者選位置 → {"ok", "path", "name", "mode", "family", "filled": 補了哪些佔位圖, "format": "ui"|"api"}｜{"cancelled": true}；沒給就照舊下載。
 /// 標記（{{prompt}}、{{negative}}、{{image}}、{{mask}}、{{refN}}、{{model}}、{{sampler}}、Save Image 的 {{mode:…}}）寫在節點標題或文字欄位，
 /// 使用者在 ComfyUI 改好再匯入，生圖站才知道要把提示詞、圖、遮罩、模型放哪裡（image_wf::mark_for_export）。
 /// 還沒放輸入圖、遮罩、參考圖的，用佔位圖代替（image_wf::export_placeholders）
@@ -866,7 +915,8 @@ pub async fn export_graph(State(app): State<Shared>, Body(body): Body) -> ApiRes
     resolve_seed(&mut p)?;
     // 一定是內建的那份，不管這個功能有沒有被別的工作流取代
     p.insert("builtin".into(), json!(true));
-    let prep = prepare(&app, p)?;
+    let mut prep = prepare(&app, p)?;
+    prepare_snapref(&app, &mut prep).await?;
     if prep.flow.is_some() {
         return Err(bad("這是匯入的工作流，本來就是 ComfyUI 的工作流：到「設定 → 模型與工作流」按它的「匯出」"));
     }
@@ -887,12 +937,20 @@ pub async fn export_graph(State(app): State<Shared>, Body(body): Body) -> ApiRes
     // 放大這類沒有主模型的流程，匯回來要靠這個才知道是哪個家族的
     marked["family"] = json!(&prep.fam);
     let graph = image_wf::mark_for_export(&nodes, &marked);
+    // ComfyUI 連得上就轉畫布格式（放 workflows 資料夾也開得起來）；連不上照舊存 API 格式並回報 format="api"
+    let (out, format) = match app.comfy.object_info_all().await {
+        Ok(oi) => match image_wf::api_to_ui(&graph, &oi) {
+            Ok(ui) => (ui, "ui"),
+            Err(_) => (graph, "api"),
+        },
+        Err(_) => (graph, "api"),
+    };
     let name = format!("anima_{mode}_{}.json", chrono::Local::now().format("%Y%m%d"));
     if !truthy(body.get("save")) {
-        return api_wf::json_download(&name, &graph);
+        return api_wf::json_download(&name, &out);
     }
-    match api_wf::json_save("存成 ComfyUI 工作流", &name, &graph, body.get("dir").and_then(Value::as_str)).await? {
-        Some(path) => ok(json!({"ok": true, "path": path, "name": name, "mode": mode, "family": prep.fam, "filled": filled})),
+    match api_wf::json_save("存成 ComfyUI 工作流", &name, &out, body.get("dir").and_then(Value::as_str)).await? {
+        Some(path) => ok(json!({"ok": true, "path": path, "name": name, "mode": mode, "family": prep.fam, "filled": filled, "format": format})),
         None => ok(json!({"cancelled": true})),
     }
 }
@@ -1004,6 +1062,49 @@ pub async fn cancel(State(app): State<Shared>, Body(body): Body) -> ApiResult {
 }
 
 // ---------------------------------------------------------------- 系統狀態
+fn pick_nvidia_vram<'a>(
+    cards: &'a [crate::gpu::NvidiaVram],
+    comfy_name: &str,
+) -> Option<&'a crate::gpu::NvidiaVram> {
+    // ComfyUI 可能在名稱前加上「cuda:0 」。
+    let name = comfy_name.trim();
+    let name = name
+        .strip_prefix("cuda:")
+        .and_then(|s| s.split_once(char::is_whitespace))
+        .map_or(name, |(_, model)| model.trim_start());
+    let mut matches = cards.iter().filter(|card| card.name.eq_ignore_ascii_case(name));
+    match (matches.next(), matches.next()) {
+        (Some(card), None) => Some(card),
+        _ => cards.first(),
+    }
+}
+
+fn system_vram(device: Option<&Value>, cards: &[crate::gpu::NvidiaVram]) -> Option<Value> {
+    let device_data = device.unwrap_or(&Value::Null);
+    let comfy_name = device_data["name"]
+        .as_str()
+        .unwrap_or("")
+        .split(" : ")
+        .next()
+        .unwrap_or("");
+    let (name, total, free, source) = match pick_nvidia_vram(cards, comfy_name) {
+        Some(card) => (
+            card.name.as_str(),
+            json!(card.total_bytes),
+            json!(card.total_bytes.saturating_sub(card.used_bytes)),
+            "nvidia-smi",
+        ),
+        None => {
+            let device = device?;
+            (comfy_name, device["vram_total"].clone(), device["vram_free"].clone(), "comfyui")
+        }
+    };
+    Some(json!({
+        "name": name, "total": total, "free": free, "source": source,
+        "torch_total": device_data["torch_vram_total"], "torch_free": device_data["torch_vram_free"],
+    }))
+}
+
 pub async fn system(State(app): State<Shared>) -> ApiResult {
     let live = app.comfy.live();
     let mut out = json!({"version": VERSION, "online": live.online, "pe": app.pe.status(), "comfy_url": app.comfy.url()});
@@ -1021,29 +1122,89 @@ pub async fn system(State(app): State<Shared>) -> ApiResult {
         };
         out["disk"] = json!({"path": drive, "free": free, "total": total});
     }
+    let mut device = None;
     if live.online {
         match app.comfy.get("/system_stats").await {
             Ok(st) => {
                 let sys = &st["system"];
                 out["ram"] = json!({"total": sys["ram_total"], "free": sys["ram_free"]});
                 out["comfy_version"] = sys["comfyui_version"].clone();
-                let devs = st["devices"].as_array().cloned().unwrap_or_default();
-                if let Some(d) = devs.iter().find(|d| d["type"] == "cuda").or(devs.first()) {
-                    let name = d["name"]
-                        .as_str()
-                        .unwrap_or("")
-                        .split(" : ")
-                        .next()
-                        .unwrap_or("")
-                        .to_string();
-                    out["vram"] = json!({"name": name, "total": d["vram_total"], "free": d["vram_free"],
-                                         "torch_total": d["torch_vram_total"], "torch_free": d["torch_vram_free"]});
+                if let Some(devs) = st["devices"].as_array() {
+                    device = devs.iter().find(|d| d["type"] == "cuda").or(devs.first()).cloned();
                 }
             }
             Err(e) => out["error"] = json!(e.0),
         }
     }
+    if let Some(vram) = system_vram(device.as_ref(), &crate::gpu::nvidia_vram().await) {
+        out["vram"] = vram;
+    }
     ok(out)
+}
+
+#[cfg(test)]
+mod system_tests {
+    use super::*;
+    use crate::gpu::NvidiaVram;
+
+    fn card(index: u32, name: &str, total_bytes: u64, used_bytes: u64) -> NvidiaVram {
+        NvidiaVram { index, name: name.into(), used_bytes, total_bytes }
+    }
+
+    #[test]
+    fn picks_unique_nvidia_model_or_first_card() {
+        let mut cards = vec![
+            card(0, "NVIDIA RTX A4000", 16000, 2000),
+            card(1, "NVIDIA GeForce RTX 3070", 8000, 3000),
+        ];
+        assert_eq!(pick_nvidia_vram(&cards, "cuda:0 NVIDIA GeForce RTX 3070"), Some(&cards[1]));
+        assert_eq!(pick_nvidia_vram(&cards, "nvidia geforce rtx 3070"), Some(&cards[1]));
+        assert_eq!(pick_nvidia_vram(&cards, "AMD Radeon"), Some(&cards[0]));
+        cards.push(card(2, "NVIDIA GeForce RTX 3070", 8000, 4000));
+        assert_eq!(pick_nvidia_vram(&cards, "NVIDIA GeForce RTX 3070"), Some(&cards[0]));
+    }
+
+    #[test]
+    fn nvidia_vram_replaces_comfy_totals_and_works_offline() {
+        let device = json!({
+            "name": "cuda:0 NVIDIA GeForce RTX 3070 : cudaMallocAsync",
+            "vram_total": 7999, "vram_free": 6555, "torch_vram_total": 900, "torch_vram_free": 500,
+        });
+        let cards = [
+            card(0, "NVIDIA RTX A4000", 16000, 20000),
+            card(1, "NVIDIA GeForce RTX 3070", 8000, 3000),
+        ];
+        assert_eq!(
+            system_vram(Some(&device), &cards),
+            Some(json!({
+                "name": "NVIDIA GeForce RTX 3070", "total": 8000, "free": 5000,
+                "torch_total": 900, "torch_free": 500, "source": "nvidia-smi",
+            })),
+        );
+        assert_eq!(
+            system_vram(None, &cards),
+            Some(json!({
+                "name": "NVIDIA RTX A4000", "total": 16000, "free": 0,
+                "torch_total": null, "torch_free": null, "source": "nvidia-smi",
+            })),
+        );
+    }
+
+    #[test]
+    fn keeps_comfy_vram_without_nvidia_readings() {
+        let device = json!({
+            "name": "AMD Radeon : allocator",
+            "vram_total": 7999, "vram_free": 6555, "torch_vram_total": 900, "torch_vram_free": 500,
+        });
+        assert_eq!(
+            system_vram(Some(&device), &[]),
+            Some(json!({
+                "name": "AMD Radeon", "total": 7999, "free": 6555,
+                "torch_total": 900, "torch_free": 500, "source": "comfyui",
+            })),
+        );
+        assert_eq!(system_vram(None, &[]), None);
+    }
 }
 
 /// 叫 ComfyUI 卸載模型、清顯存（下一張會重新載入，比較慢）

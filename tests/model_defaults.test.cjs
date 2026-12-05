@@ -37,6 +37,14 @@ function line(head) {
   return SRC.slice(i, SRC.indexOf('\n', i));
 }
 
+function sliceBlock(start, end) {
+  const i = SRC.indexOf(start);
+  assert.ok(i >= 0, `gen.js 找不到 ${start}`);
+  const j = SRC.indexOf(end, i);
+  assert.ok(j >= 0, `gen.js 找不到區塊結尾 ${end}`);
+  return SRC.slice(i, j + end.length);
+}
+
 function load(initial = {}) {
   const mkSel = (opts, value) => ({ options: opts.map((v) => ({ value: v })), value });
   const fields = {
@@ -67,13 +75,20 @@ function load(initial = {}) {
   const code = [
     line('const fam ='),
     line('const isFastSdxl ='),
-    'const MOSS_FAST = { is: (n) => /moss_speed_dmd/i.test(n), steps: 10, normal: 25 };',
-    'const MOSS_DEBAND = { is: (n) => /moss_image_sft_banding_fix/i.test(n) };',
-    line('const fastOn ='),
+    'const store = { get: () => ({}) };  // listed() 只用來查別名，測試不需要',
+    'function listed(d) { d.is = (name) => d.re.test(name); return d; }',
+    sliceBlock('const MOSS_ACCEL =', '].map((a) => listed({ ...a, normal: 25 }));'),
+    line('const MOSS_STEPS_NORMAL ='),
+    line('const MOSS_DEBAND ='),
+    'const fastOn = () => false;  // gen.js 已移除這個舊開關（84c28c2 精簡 MOSS 子功能），這裡只留給 modelDefaults 的注入用',
+    line('const accelOf ='),
+    line('const accelCur ='),
     grab('function isTurboModel('),
     line('const OFFICIAL_TURBO ='),
     grab('function isOfficialTurbo('),
     grab('function pick('),
+    'let samplerSpecified = {};',
+    grab('function snapSamplerDefaults('),
     grab('function modelDefaults('),
   ].join('\n');
   const context = vm.createContext({
@@ -81,6 +96,7 @@ function load(initial = {}) {
     S,
     app,
     speedup,
+    snapActive: () => !!initial.snap && app.state.models.unet_family[fields.model.value] === 'anima',
     renderLoras() {},
     modelHint() {},
   });
@@ -100,6 +116,12 @@ function load(initial = {}) {
   };
   return { fields, S, switchTo };
 }
+
+test('SnapRef 的模型預設區分 turbo 與一般 Anima', () => {
+  const { switchTo } = load({ snap: true });
+  const turbo = switchTo('anima-turbo.safetensors'), base = switchTo('anima-base.safetensors');
+  assert.deepEqual([turbo.steps, turbo.cfg, base.steps, base.cfg], [10, 1, 20, 4.5]);
+});
 
 test('從 MOSS 切回 Anima Turbo／Anima 加速 LoRA／Anima 非加速版時，排程必須從 sgm_uniform 切回 simple', () => {
   const { switchTo } = load();

@@ -85,6 +85,7 @@ function syncViewBtn(btn, mode, box) {
 export function onState(st) {
   list = (st.models?.loras || []).slice().sort((a, b) => (b.fav ? 1 : 0) - (a.fav ? 1 : 0) || (a.title || a.name).localeCompare(b.title || b.name));
   if (app.page === "loras") { fillFilters(); renderPage(true); }
+  if ($("#loraPicker")?.hidden === false) { pickShown = 0; renderPicker(); }
 }
 
 export function showPage() { fillFilters(); renderPage(true); }
@@ -141,6 +142,27 @@ const previewUrl = (l) => l.preview ? `/lora_preview/${encodeURIComponent(l.prev
   : l.cover_file ? `/api/loras/bundled-cover/${encodeURIComponent(l.cover_file)}` : "";
 // 模糊成人預覽圖：LoRA 標成人的，或封面那張圖 C 站的尺度等級大於 1（同下載中心的 cover_nsfw）
 const blurOf = (l) => !!app.state?.settings?.blur_nsfw && (!!l.nsfw || (l.preview_nsfw ?? l.cover_nsfw ?? 1) > 1);
+
+// 生成頁 LoRA 卡匣：滑過名稱，旁邊浮出預覽圖（2026-12-02 Discord 使用者要的，比較好認 LoRA）
+let tip = null;
+// 卡匣重畫時滑鼠還停在舊的那顆上，收不到 mouseleave：重畫前先收掉
+export function hideHoverPreview() { tip?.remove(); tip = null; }
+export function hoverPreview(target, l) {
+  const hide = hideHoverPreview;
+  target.addEventListener("mouseleave", hide);
+  target.addEventListener("mouseenter", () => {
+    const url = l && previewUrl(l);
+    hide();
+    if (!url) return;
+    const W = 200, H = 280, r = target.getBoundingClientRect();
+    const left = r.left - W - 12 >= 8 ? r.left - W - 12 : Math.min(r.right + 12, innerWidth - W - 8);
+    const top = Math.max(8, Math.min(r.top, innerHeight - H - 8));
+    const img = el("img", { src: url, alt: "" });
+    const box = el("div", { class: "lora-tip", style: `left:${left}px;top:${top}px;max-width:${W}px;max-height:${H}px` }, img);
+    img.onerror = () => box.remove();
+    document.body.append((tip = box));
+  });
+}
 
 // 卡片上方的圖：有圖用 <img>（載不出來換成寫著名字的替代卡）；還在抓封面的先寫名字＋「正在抓封面…」（2026-11-07：預載的 LoRA 整片黑不好找）
 function ph(l, attrs = {}) {
@@ -212,6 +234,13 @@ function filtered() {
   return list.filter((l) => match(l, q) && (!fam || modelLabel(l) === fam) && (!category || (category === "_none" ? !categoryOf(l) : categoryOf(l) === category)) && (!tag || tagsOf(l).includes(tag)) && (!$("#loraFav").checked || l.fav));
 }
 
+function loraListIssue() {
+  if (!app.state) return "正在讀取 LoRA 清單…";
+  if (app.state.online === false) return "ComfyUI 還沒連上，LoRA 清單要等 ComfyUI 開好才讀得到。右上角燈號變綠後，請按「重新整理清單」。";
+  const error = app.state.models?.error;
+  return error ? `讀 LoRA 清單失敗：${error}。請按「重新整理清單」再試一次。` : "";
+}
+
 function renderPage(reset = true) {
   const items = filtered(), g = $("#loraGrid");
   if (reset) { shown = 0; g.replaceChildren(); }
@@ -222,7 +251,7 @@ function renderPage(reset = true) {
   shown = end;
   $("#loraMore").hidden = shown >= items.length;
   $("#loraTotal").textContent = `${items.length} / ${list.length} 個`;
-  if (!list.length) g.append(el("div", { class: "empty-span muted pad" }, "還沒有 LoRA。到「Civitai」分頁搜尋下載。"));
+  if (!list.length) g.append(el("div", { class: "empty-span muted pad" }, loraListIssue() || "還沒有 LoRA。到「Civitai」分頁搜尋下載。"));
   else if (!items.length) g.append(el("div", { class: "empty-span muted pad" }, "沒有符合條件的 LoRA。"));
 }
 
@@ -930,7 +959,12 @@ function renderPicker() {
   if (hint) g.append(el("div", { class: "empty-span muted pad" }, hint));
   const fits = (x) => !pickFam || (typeof pickFam === "function" ? pickFam(x) : (x.family || "anima") === pickFam);
   const usable = pickAll ? list : list.filter(fits);
-  if (!usable.length) g.append(el("div", { class: "empty-span muted pad" }, "還沒有這個模型能用的 LoRA。到「Civitai」分頁搜尋下載（記得選對基底模型）。"));
+  if (!usable.length) {
+    const issue = !list.length && loraListIssue();
+    g.append(el("div", { class: "empty-span muted pad" },
+      issue || "還沒有這個模型能用的 LoRA。到「Civitai」分頁搜尋下載（記得選對基底模型）。",
+      issue && app.state ? el("button", { class: "akey sm", type: "button", onclick: () => app.refreshState() }, "重新整理清單") : null));
+  }
   const matches = usable.filter((x) => match(x, q));
   askCovers(matches.slice(0, pickShown + 80));
   for (const l of matches.slice(0, pickShown + 80)) {
