@@ -289,7 +289,7 @@ fn sanitize_defaults(v: &Value) -> Result<Value, String> {
     }
     for key in ["width", "height"] {
         if let Some(n) = num_in(o, key, 64.0, 4096.0, true)? {
-            if (n as u64) % 8 != 0 {
+            if !(n as u64).is_multiple_of(8) {
                 return Err(format!("{key} 要是 8 的倍數"));
             }
             out.insert(key.into(), json!(n as u64));
