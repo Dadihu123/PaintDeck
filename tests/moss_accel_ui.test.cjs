@@ -182,3 +182,10 @@ test('切換漫改真人時：觸發詞與下拉同步不會被渲染錯誤吃�
   assert.match(src, /function safeRenderLoras\(\)/);
   assert.match(src, /window\.addEventListener\("error", \(e\) => surfaceError\(e\.message\)\)/);
 });
+
+test('不准用區域變數 pick（會遮住全域的 pick() 選單設定函式）', () => {
+  assert.doesNotMatch(src, /const pick = /, '區域變數請用 item 之類的名字');
+  // 全域函式仍在使用（例如 pick("scheduler", …)）
+  assert.match(src, /pick\("scheduler", item\.scheduler\)/);
+  assert.match(src, /if \(!item\) \{/);
+});

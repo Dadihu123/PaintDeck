@@ -886,11 +886,11 @@ function addPromptWord(w) {
 }
 
 function setMossA2R(id) {
-  const pick = MOSS_A2R.find((a) => a.id === id) || null;
+  const item = MOSS_A2R.find((a) => a.id === id) || null;
   // 參考工作流（A2R V3、Realism transform）都只掛自己那一條：通用編輯 LoRA（chinoll）要拿掉，
   // 不然兩條模型補丁互相打架，而且 moss_edit_format 的 auto 會被 chinoll 帶去 Moss-Image-Edit 版面（A2R 是 ai-toolkit）
   S.loras = S.loras.filter((x) => !MOSS_A2R.some((a) => a.is(x.name)) && !MOSS_EDIT.is(x.name));
-  if (!pick) {
+  if (!item) {
     // 取消漫改真人＝回 MOSS 模型預設
     F("steps").value = MOSS_STEPS_NORMAL;
     F("cfg").value = 3;
@@ -898,13 +898,13 @@ function setMossA2R(id) {
     renderLoras(); syncA2R(); save();
     return;
   }
-  const l = (app.state?.models?.loras || []).find((x) => pick.is(x.name));
+  const l = (app.state?.models?.loras || []).find((x) => item.is(x.name));
   if (!l) {
     F("mossA2R").value = "";
-    return fetchListed(pick.rel, ` ${pick.label}`, "?", () => setMossA2R(pick.id));
+    return fetchListed(item.rel, ` ${item.label}`, "?", () => setMossA2R(item.id));
   }
   // 強度：LoRA 頁設定過的預設值優先（使用者調成 1.0 就用 1.0），沒設定才用工作流的建議值
-  const st = typeof l.strength === "number" ? l.strength : pick.strength;
+  const st = typeof l.strength === "number" ? l.strength : item.strength;
   S.loras.push({ name: l.name, strength: st, enabled: true, title: l.title, min: l.min, max: l.max, slider: l.slider });
   // 取樣參數照工作流（A2R：25 步／CFG 3／euler+simple；Realism：40 步／CFG 3／euler+simple）
   // 加速 LoRA 一定要拿掉：它們是 CFG 1 的分步蒸餾版，CFG 1 時後端不接 SLG 22，
@@ -914,21 +914,21 @@ function setMossA2R(id) {
     toast("漫改真人用的是工作流的 25／40 步、CFG 3：已幫你關掉加速 LoRA（CFG 1 會讓轉寫實失效）", "ok");
     syncAccel();
   }
-  if (pick.steps) F("steps").value = pick.steps;
-  if (pick.cfg) F("cfg").value = pick.cfg;
-  if (pick.sampler) pick("sampler", pick.sampler);
-  if (pick.scheduler) pick("scheduler", pick.scheduler);
+  if (item.steps) F("steps").value = item.steps;
+  if (item.cfg) F("cfg").value = item.cfg;
+  if (item.sampler) pick("sampler", item.sampler);
+  if (item.scheduler) pick("scheduler", item.scheduler);
   // A2R／Realism 都是 ai-toolkit 版面；只有選「自動」時才改，使用者自己指定過就尊重
   if (F("mossEditFmt") && F("mossEditFmt").value === "auto") F("mossEditFmt").value = "ai-toolkit";
   // 模型對不對：Realism 的參考工作流用 base，A2R 用 SFT
   const mv = (F("model").value || "").toLowerCase();
-  if (pick.wantModel === "base" && !mv.includes("base")) toast(`${pick.label} 的參考工作流用 base 模型（moss_image_base…）；SFT 上轉寫實會弱一些`, "err");
-  if (pick.wantModel === "sft" && mv.includes("base")) toast(`${pick.label} 的參考工作流用 SFT 模型（moss_image_sft…）；base 上效果會不一樣`, "err");
+  if (item.wantModel === "base" && !mv.includes("base")) toast(`${item.label} 的參考工作流用 base 模型（moss_image_base…）；SFT 上轉寫實會弱一些`, "err");
+  if (item.wantModel === "sft" && mv.includes("base")) toast(`${item.label} 的參考工作流用 SFT 模型（moss_image_sft…）；base 上效果會不一樣`, "err");
   // 編輯 LoRA 只有 edit 編碼才有效：沒開就順便開（會自己補 chinoll 的判斷在 setMossEdit 裡）
   if (!F("mossEdit").checked) setMossEdit(true);
   else safeRenderLoras();
   // 觸發詞、下拉同步、存檔一定要跑：就算上面渲染出錯也不能被吃掉（之前就是這樣「只換步數」）
-  addPromptWord(pick.trigger);
+  addPromptWord(item.trigger);
   syncA2R(); save();
 }
 
@@ -996,10 +996,10 @@ function setMossDeband(on) {
 
 // 選一檔加速（""＝關）：先清掉其他檔，再掛這一檔並改步數／CFG
 function setMossAccel(id) {
-  const pick = MOSS_ACCEL.find((a) => a.id === id) || null;
+  const item = MOSS_ACCEL.find((a) => a.id === id) || null;
   const before = accelCur();
   S.loras = S.loras.filter((x) => !accelOf(x.name));
-  if (!pick) {
+  if (!item) {
     // 關加速＝回到「這張圖該有的預設」：掛了漫改真人就回它的工作流參數（Realism 40 步／CFG 3／euler+simple），
     // 沒有才回 MOSS 模型預設（25 步／CFG 3／euler+sgm_uniform）
     const task = a2rCur();
@@ -1016,16 +1016,16 @@ function setMossAccel(id) {
     renderLoras(); syncAccel(); modelHint(); save();
     return;
   }
-  const l = (app.state?.models?.loras || []).find((x) => pick.is(x.name));
+  const l = (app.state?.models?.loras || []).find((x) => item.is(x.name));
   if (!l) {
     // 這一檔沒裝：選單退回原本那檔，並問要不要下載
     F("mossAccel").value = before ? before.id : "";
-    return fetchListed(pick.rel, ` MOSS「${pick.label}」加速 LoRA`, "?", () => setMossAccel(pick.id));
+    return fetchListed(item.rel, ` MOSS「${item.label}」加速 LoRA`, "?", () => setMossAccel(item.id));
   }
-  const st = typeof l.strength === "number" ? l.strength : pick.strength;
+  const st = typeof l.strength === "number" ? l.strength : item.strength;
   S.loras.push({ name: l.name, strength: st, enabled: true, title: l.title, min: l.min, max: l.max, slider: l.slider });
-  F("steps").value = pick.steps;
-  if (pick.cfg) F("cfg").value = pick.cfg;
+  F("steps").value = item.steps;
+  if (item.cfg) F("cfg").value = item.cfg;
   renderLoras(); syncAccel(); modelHint(); familyUI(); save();
 }
 
