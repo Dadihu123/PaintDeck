@@ -1,6 +1,7 @@
 // 生成頁：表單、模式切換、送出任務、即時預覽、結果列與圖片動作
 import { $, $$, el, api, toast, debounce, store, uploadFile, pickFile, makeDrop, openModal, closeModal, modeName, isVideo, IMAGE_ONLY_ACTS, VIDEO_ONLY_ACTS, fmtSecs } from "./util.js";
 import { mediaSlotsControl } from "./video-slots.js";
+import { editPlan, isEditLora, isSpeedLora } from "./mossplan.mjs";
 import { app } from "./state.js";
 import { setIc } from "./deck.js";
 import { attachAutocomplete, punctFixOn } from "./autocomplete.js";
@@ -807,17 +808,32 @@ function mossSubCur() {
 
 /** LoRA 互斥整理：掛了 A2R／Realism 就把通用編輯 LoRA 拿掉（參考工作流都只掛一條） */
 function sanitizeMossLoras() {
-  if (a2rCur()) {
+  let changed = false;
+  const editLora = S.loras.find((l) => l.enabled && isEditLora(l.name));
+  if (editLora) {
+    // 1) 有 A2R／Realism／NO1 就不留 chinoll（參考工作流只有一條 LoRA）
+    if (!/realism|a2r|2real|2anime/i.test(editLora.name)) return changed;   // chinoll／別的編輯 LoRA：不動
     const before = S.loras.length;
     S.loras = S.loras.filter((x) => !MOSS_EDIT.is(x.name));
-    return before !== S.loras.length;
-  }
-  if (editOn()) {
+    changed = before !== S.loras.length;
+    // 2) 編輯類任務不吃加速 LoRA（CFG 1 會讓轉寫實失效）
+    if (accelCur()) {
+      S.loras = S.loras.filter((x) => !accelOf(x.name));
+      syncAccel();
+      changed = true;
+    }
+    // 3) 重繪固定 1：滑桿要跟實際行為一致
+    if (F("denoise").value !== "1") {
+      F("denoise").value = 1;
+      if (F("denoiseOut")) F("denoiseOut").textContent = "1";
+      changed = true;
+    }
+  } else if (editOn()) {
     const before = S.loras.length;
     ensureEditLora();
-    return before !== S.loras.length;
+    changed = before !== S.loras.length;
   }
-  return false;
+  return changed;
 }
 
 function syncMossSub() {
@@ -880,14 +896,15 @@ function setMossA2R(id) {
   const st = typeof l.strength === "number" ? l.strength : pick.strength;
   S.loras.push({ name: l.name, strength: st, enabled: true, title: l.title, min: l.min, max: l.max, slider: l.slider });
   // 取樣參數照工作流（A2R：25 步／CFG 3／euler+simple；Realism：40 步／CFG 3／euler+simple）
-  // 但選了加速檔就以加速檔的步數為準（4/8/16 步的 LoRA 有自己的訓練步數，改成 25 會爛）
-  const acc = accelCur();
-  if (!acc) {
-    if (pick.steps) F("steps").value = pick.steps;
-    if (pick.cfg) F("cfg").value = pick.cfg;
-  } else if (acc.id === "4") {
-    toast("4 步加速配編輯 LoRA 幾乎一定崩，建議加速改成 8 步以上", "err");
+  // 加速 LoRA 一定要拿掉：它們是 CFG 1 的分步蒸餾版，CFG 1 時後端不接 SLG 22，
+  // 編輯／漫改真人的效果會被削掉大半；兩個參考工作流也都沒有把加速跟編輯 LoRA 疊在一起。
+  if (accelCur()) {
+    S.loras = S.loras.filter((x) => !accelOf(x.name));
+    toast("漫改真人用的是工作流的 25／40 步、CFG 3：已幫你關掉加速 LoRA（CFG 1 會讓轉寫實失效）", "ok");
+    syncAccel();
   }
+  if (pick.steps) F("steps").value = pick.steps;
+  if (pick.cfg) F("cfg").value = pick.cfg;
   if (pick.sampler) pick("sampler", pick.sampler);
   if (pick.scheduler) pick("scheduler", pick.scheduler);
   // A2R／Realism 都是 ai-toolkit 版面；只有選「自動」時才改，使用者自己指定過就尊重
@@ -914,7 +931,8 @@ function syncA2R() {
 }
 /** 照指令改圖一定要有編輯 LoRA：沒有就掛預設的 chinoll（缺檔才問下載） */
 function ensureEditLora() {
-  if (S.loras.some((l) => l.enabled && /edit|a2r|2real|2anime/i.test(l.name))) return;
+  // 任何編輯類 LoRA（含 Realism／NO1）都算：有就不補 chinoll（參考工作流只掛一條）
+  if (S.loras.some((l) => l.enabled && isEditLora(l.name))) return;
   const l = (app.state?.models?.loras || []).find((x) => MOSS_EDIT.is(x.name));
   if (!l) return;
   S.loras.push({ name: l.name, strength: MOSS_EDIT.strength, enabled: true, title: l.title, min: l.min, max: l.max, slider: l.slider });
@@ -929,7 +947,7 @@ function setMossEdit(on) {
     F("denoise").value = 0.6;
   }
   if (F("denoiseOut")) F("denoiseOut").textContent = F("denoise").value;
-  if (on && !S.loras.some((l) => l.enabled && /edit|a2r|2real|2anime/i.test(l.name))) {
+  if (on && !S.loras.some((l) => l.enabled && isEditLora(l.name))) {
     const l = (app.state?.models?.loras || []).find((x) => MOSS_EDIT.is(x.name));
     if (!l) fetchListed("loras/moss/moss_edit_chinoll.safetensors", " MOSS 編輯 LoRA", "300 MB", () => F("mossEdit").checked && setMossEdit(true));
     else {
@@ -1971,7 +1989,11 @@ export function collectParams() {
   // 姿勢參考圖（MOSS）：有色彩／深度控制轉接器就改用它（深度圖當控制、從空白畫），沒有照舊從深度圖重繪
   if (fam() === "moss" && p.pose_control && controlLora()) p.pose_control = { ...p.pose_control, adapter: controlLora().name };
   if (layOn() && !editOn()) { const boxes = lay.usable(); if (boxes.length) p.layout = boxes; }
-  if (editOn()) p.moss_edit = F("mossEditFmt").value || "auto";
+  if (p.mode === "img2img" && fam() === "moss") {
+    // 漫改真人／照指令改圖都靠這個：要不要編輯編碼由「掛了哪些 LoRA」決定，不是由勾選決定
+    const plan = editPlan({ checked: F("mossEdit").checked, format: F("mossEditFmt").value, loras: S.loras });
+    if (plan.edit) p.moss_edit = plan.edit;
+  }
   if (fam() === "moss" && F("mossTe").value === "4b") p.moss_te = "4b";
   if (fam() === "custom") {
     // 工作流組：「工作流參數」面板改過的值（鍵是「節點編號.欄位」，後端最後套上）
