@@ -77,7 +77,7 @@ test('漫改真人接線：下拉、自動開「照指令改圖」、取消時�
   // 取消「照指令改圖」時：A2R 與 charref 一起收掉、換人／換衣下拉歸零（只看函式片段，失敗時不要把整個檔印出來）
   const editFn = src.slice(src.indexOf('function setMossEdit'), src.indexOf('// MOSS 去色帶'));
   assert.match(editFn, /if \(!on\) S\.loras = S\.loras\.filter\(\(x\) => !MOSS_A2R\.some\(\(a\) => a\.is\(x\.name\)\)\);/);
-  assert.match(src, /addPromptWord\(pick\.trigger\)/);
+  assert.match(src, /addPromptWord\(item\.trigger\)/);
   const html = read("ui/index.html");
   assert.match(html, /id="mossA2RRow"/);
   assert.match(html, /id="mossA2R"/);
@@ -100,7 +100,7 @@ test('修正：加速關閉回 25 步／CFG 3、照指令改圖把重繪設 1、
   assert.match(src, /e\.target\.closest\?\.\("#initDrop"\)/);
   assert.doesNotMatch(src, /makeDrop\(F\("initDrop"\)/);
   // 強度以 LoRA 頁的預設值優先
-  assert.match(src, /typeof l\.strength === "number" \? l\.strength : pick\.strength/);
+  assert.match(src, /typeof l\.strength === "number" \? l\.strength : item\.strength/);
 });
 
 test('MOSS 子導航：兩顆、排在任務鈕後面、只在 MOSS 圖生圖出現', () => {
@@ -145,7 +145,7 @@ test('漫改真人：只掛自己那條 LoRA（拿掉 chinoll）＋照工作流�
   // 取樣參數照工作流，並把加速 LoRA 拿掉（CFG 1 會讓轉寫實失效）
   assert.match(fn, /if \(accelCur\(\)\) \{/);
   assert.match(fn, /S\.loras = S\.loras\.filter\(\(x\) => !accelOf\(x\.name\)\);/);
-  assert.match(fn, /if \(pick\.steps\) F\("steps"\)\.value = pick\.steps;/);
+  assert.match(fn, /if \(item\.steps\) F\("steps"\)\.value = item\.steps;/);
   // 版面：ai-toolkit（auto 時才改）
   assert.match(fn, /F\("mossEditFmt"\)\.value === "auto"\) F\("mossEditFmt"\)\.value = "ai-toolkit"/);
   // 互斥整理：有 Realism／A2R 就不留 chinoll、不吃加速 LoRA、重繪拉回 1
@@ -176,7 +176,7 @@ test('關加速時：掛了漫改真人就回它的工作流步數（Realism 40�
 test('切換漫改真人時：觸發詞與下拉同步不會被渲染錯誤吃掉', () => {
   const fn = src.slice(src.indexOf('function setMossA2R('), src.indexOf('function syncA2R('));
   const iRender = fn.indexOf('safeRenderLoras()');
-  const iWord = fn.indexOf('addPromptWord(pick.trigger)');
+  const iWord = fn.indexOf('addPromptWord(item.trigger)');
   const iSync = fn.lastIndexOf('syncA2R(); save();');   // 函式裡前面「取消」分支也有一處，取最後一個
   assert.ok(iRender > 0 && iWord > iRender && iSync > iWord, '順序要是 渲染 → 觸發詞 → 同步/存檔');
   assert.match(src, /function safeRenderLoras\(\)/);
