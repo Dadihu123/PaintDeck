@@ -246,11 +246,12 @@ function civitaiPart(c, body) {
   const chooseFile = () => {
     const fs = (c.ver?.files || []).filter((f) => /\.(safetensors|ckpt|pt|pth|bin|gguf|sft)$/i.test(f.name || ""));
     c.files = fs.length ? fs : c.ver?.files || [];
-    c.file = c.files.find((f) => f.primary) || c.files[0];
+    // 預設挑「這台還沒有的檔案」（例如已裝 int8、想換 bf16 時直接跳到 bf16），都沒有才挑 primary
+    c.file = c.files.find((f) => f.installed !== true) || c.files.find((f) => f.primary) || c.files[0];
     c.fileSel?.remove();
     c.fileSel = c.files.length > 1
       ? el("select", { class: "sm", title: "選要下載的檔", onchange: (e) => { c.file = c.files[+e.target.value]; paint(); } },
-        ...c.files.map((f, i) => el("option", { value: i, selected: f === c.file }, `${f.name}${f.size ? "（" + fmtBytes(f.size) + "）" : ""}`)))
+        ...c.files.map((f, i) => el("option", { value: i, selected: f === c.file }, `${f.installed ? "✓ " : ""}${f.name}${f.size ? "（" + fmtBytes(f.size) + "）" : ""}`)))
       : null;
     // 第一次是在 card() 把觸發詞那行接上去之前呼叫的：那時先接在最後（card() 之後才接的觸發詞會排在它後面）
     if (c.fileSel) body.insertBefore(c.fileSel, c.trig.parentNode === body ? c.trig : null);
@@ -265,9 +266,14 @@ function civitaiPart(c, body) {
       hb.insertBefore(c.paidB, hb.querySelector(".badge.nsfw"));
     }
     c.ft.replaceChildren();
-    if (c.ver?.installed) c.ft.append(el("span", { class: "badge ok" }, "已安裝"));
-    else if (c.file) c.ft.append(el("button", { class: "btn sm primary", type: "button", title: c.ver?.paid ? paidTip(c.ver.paid) : "", onclick: () => download(c, c.ver, c.file) },
-      `${c.ver?.paid ? "付費版・" : ""}下載（${c.file.size ? fmtBytes(c.file.size) : "?"}）`));
+    // 「已安裝」只代表目前選的那個檔案有；還是要能下載別的檔案（換 bf16／重新下載）
+    if (c.file?.installed) c.ft.append(el("span", { class: "badge ok" }, "這個檔案已安裝"));
+    if (c.file && !c.file.installed) {
+      c.ft.append(el("button", { class: "btn sm primary", type: "button", title: c.ver?.paid ? paidTip(c.ver.paid) : "", onclick: () => download(c, c.ver, c.file) },
+        `${c.ver?.paid ? "付費版・" : ""}下載（${c.file.size ? fmtBytes(c.file.size) : "?"}）`));
+    } else if (c.file) {
+      c.ft.append(el("button", { class: "btn sm", type: "button", title: "這個檔案已經有了；要再抓一次就按這裡", onclick: () => { if (confirm(`這台電腦已經有「${c.file.name}」了，還要再下載一次嗎？`)) download(c, c.ver, c.file); } }, "重新下載"));
+    }
     else c.ft.append(el("span", { class: "muted sm" }, "這個版本沒有檔案"));
     c.ft.append(link(it));
     const tw = c.ver?.triggers || [];

@@ -171,13 +171,28 @@ fn installed(app: &Shared) -> HashSet<String> {
     out
 }
 
-/// 每筆（和每個版本）標上 installed：主要檔案這台電腦已經有了
+/// 每筆（和每個版本）標上 installed。
+/// 版本層級＝這個版本的「模型檔」全部都在（不是只看 primary）：同一個版本常同時有 bf16 與 int8，
+/// 只裝了 int8 就標成已安裝的話，想換 bf16 的人會被擋住（使用者實測回報）。
+/// 文字編碼器／VAE／Config 不算（很多人只抓主模型）。
 fn mark_installed(items: &mut [Value], have: &HashSet<String>) {
     for it in items.iter_mut() {
         let mut any = false;
         if let Some(vs) = it["versions"].as_array_mut() {
             for v in vs {
-                let hit = v["files"].as_array().into_iter().flatten().any(|f| f["primary"] == true && f["name"].as_str().is_some_and(|n| have.contains(&n.to_lowercase())));
+                let files: Vec<&Value> = v["files"].as_array().into_iter().flatten().collect();
+                let is_modelish = |f: &&Value| {
+                    let t = f["type"].as_str().unwrap_or("").to_lowercase();
+                    let n = f["name"].as_str().unwrap_or("").to_lowercase();
+                    let wanted = f["downloadUrl"].is_string() && !t.contains("text encoder") && !t.contains("vae");
+                    wanted && !n.ends_with(".yaml") && !n.ends_with(".json")
+                };
+                let models: Vec<&&Value> = files.iter().filter(is_modelish).collect();
+                let hit = if models.is_empty() {
+                    files.iter().any(|f| f["primary"] == true && f["name"].as_str().is_some_and(|n| have.contains(&n.to_lowercase())))
+                } else {
+                    models.iter().all(|f| f["name"].as_str().is_some_and(|n| have.contains(&n.to_lowercase())))
+                };
                 v["installed"] = json!(hit);
                 any |= hit;
             }
