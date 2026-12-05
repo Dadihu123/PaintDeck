@@ -352,6 +352,7 @@ async function download(c, ver, f) {
     triggers: ver?.triggers || it.triggers || [], file: { name: f.name, path: f.path, size: f.size, sha256: f.sha256, url: f.url } };
   try {
     const r = await api("/api/hub/download", { json: body });
+    c.pendingFile = f;   // 完成後要把「這個檔案」標成已安裝（不然卡片還顯示下載）
     setBar(c, 0, "準備中");
     if (r.via === "civitai") civKeys.set(String(r.key), c);
     else { dlIds.set(r.id, c); pollDl(); }
@@ -368,7 +369,16 @@ function doneTip(c) {
 
 function finish(c, ok, msg) {
   if (ok) {
-    if (c.ver) c.ver.installed = true;
+    // 剛下載的就是目前選的那個檔案：標成已安裝，卡片才會從「下載」變成「已安裝」
+    if (c.pendingFile) c.pendingFile.installed = true;
+    c.pendingFile = null;
+    if (c.ver) {
+      const fs = (c.files || []).filter((f) => f && f.name);
+      const got = fs.filter((f) => f.installed).length;
+      c.ver.installed = got > 0;
+      c.ver.installed_all = fs.length > 0 && got === fs.length;
+      c.ver.installed_partial = got > 0 && got < fs.length;
+    }
     c.done = true;
     toast(`「${c.it.name}」下載好了${doneTip(c)}`, "ok");
     app.refreshState();

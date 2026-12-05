@@ -194,3 +194,10 @@ test('區域變數不准遮住全域函式（pick／el／api／toast…）', () 
   assert.match(src, /pick\("scheduler", item\.scheduler\)/);
   assert.match(src, /if \(!item\) \{/);
 });
+
+test('下載完成後要把「選中的檔案」標成已安裝（卡片才會變已安裝）', () => {
+  const hub = fs.readFileSync(path.join(__dirname, '../ui/js/hub.js'), 'utf8');
+  assert.match(hub, /c\.pendingFile = f;/);
+  assert.match(hub, /if \(c\.pendingFile\) c\.pendingFile\.installed = true;/);
+  assert.match(hub, /c\.ver\.installed_partial = got > 0 && got < fs\.length;/);
+});
