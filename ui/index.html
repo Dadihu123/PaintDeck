@@ -487,7 +487,8 @@
       <button data-mode="strip" data-ic="i2i" type="button" hidden></button>
       <button data-mode="sheet" data-ic="multi" type="button" title="角色四視圖（設定稿）一次改：換衣服、改顏色、脫衣，每個視角同步改（支援 Qwen 2.1／MiniMax H3 Image）">多視圖編輯</button>
     </div><button class="akey sm stage-tasks-btn" id="stageTasksBtn" type="button" aria-pressed="true" title="收起／打開任務欄">任務 <span class="vfd sm" id="stageTasksN" hidden></span></button><div class="chips" id="mossSubSeg" role="tablist" aria-label="MOSS 子模式" hidden>
-        <button class="chip" data-moss="plain" type="button" role="tab" title="純圖生圖／改圖，不掛編輯 LoRA">一般改圖</button>
+        <button class="chip" data-moss="plain" type="button" role="tab" title="普通圖生圖：以輸入圖為底重畫，不接參考圖條件">一般改圖</button>
+        <button class="chip" data-moss="edit" type="button" role="tab" title="照指令改圖：輸入圖當參考圖送進編輯編碼（MOSS 編輯 LoRA）">照指令改圖</button>
         <button class="chip" data-moss="a2r" type="button" role="tab" title="漫畫轉真人：掛 A2R／寫實 LoRA，走編輯編碼">漫改真人</button>
       </div></div>
   <section class="panel monitor stage screws" aria-label="畫面">

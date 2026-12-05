@@ -478,6 +478,26 @@ fn ignored_notes(p: &Map<String, Value>, fam: &str, mode: &str) -> Vec<String> {
     if ctl("moss_control") && !(fam == families::MOSS && mode == "txt2img") {
         out.push(format!("色彩／深度控制只在 MOSS 的文生圖有作用：這次（{name}・{mode}）沒有套用"));
     }
+    // 掛了 MOSS 編輯 LoRA 卻沒開「照指令改圖」：參考圖不會進條件，重繪 1 等於從空白重畫（跟原圖無關）
+    if fam == families::MOSS && mode == "img2img" {
+        let edit_lora = p
+            .get("loras")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter(|l| l["enabled"] != false)
+            .filter_map(|l| l["name"].as_str())
+            .any(|n| {
+                let n = n.to_lowercase();
+                n.contains("edit") || n.contains("a2r") || n.contains("2real") || n.contains("2anime")
+            });
+        let edit_on = p
+            .get("moss_edit")
+            .is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty() && s != "off") || v == &Value::Bool(true));
+        if edit_lora && !edit_on {
+            out.push("掛了 MOSS 編輯 LoRA，但沒有開「照指令改圖」：參考圖不會進條件，重繪 1 等於從空白重畫（結果跟原圖無關）".to_string());
+        }
+    }
     let pose = p.get("pose_control").is_some_and(|pc| ["depth", "pose"].iter().any(|k| pc.get(*k).and_then(Value::as_str).is_some_and(|x| !x.is_empty())));
     let pose_ok = match fam {
         families::ANIMA => sampled,
@@ -1100,6 +1120,12 @@ mod missing_tests {
         assert!(notes(ctl.clone(), "anima", "inpaint")[0].contains("構圖控制"));
         assert!(notes(json!({"control": [{"enabled": false, "image": "a.png"}, {"enabled": true, "image": ""}]}), "moss", "txt2img").is_empty(), "沒開、沒放圖的不算");
         assert!(notes(json!({"control": [{"enabled": true, "image": "a.png"}]}), "moss", "txt2img")[0].contains("構圖控制"));
+        // 有編輯 LoRA 但沒開照指令改圖：要講（這次的實測就是這樣「參考圖沒生效」）
+        let stray = json!({"loras": [{"name": "moss/moss_edit_chinoll.safetensors", "enabled": true}], "denoise": 1});
+        assert!(notes(stray.clone(), "moss", "img2img")[0].contains("照指令改圖"));
+        let mut with_edit = stray;
+        with_edit["moss_edit"] = json!("auto");
+        assert!(notes(with_edit, "moss", "img2img").is_empty());
         let pose = json!({"pose_control": {"depth": "d.png"}});
         assert!(notes(pose.clone(), "qwen21", "multiref").is_empty());
         assert!(notes(pose.clone(), "moss", "txt2img").is_empty());

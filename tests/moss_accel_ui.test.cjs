@@ -105,12 +105,16 @@ test('修正：加速關閉回 25 步／CFG 3、照指令改圖把重繪設 1、
 test('MOSS 子導航：兩顆、排在任務鈕後面、只在 MOSS 圖生圖出現', () => {
   const html = fs.readFileSync(path.join(__dirname, '../ui/index.html'), 'utf8');
   assert.ok(html.includes('id="mossSubSeg"'));
-  assert.deepEqual(html.match(/data-moss="(\w+)"/g), ['data-moss="plain"', 'data-moss="a2r"'], '換人／換衣／姿勢已移除');
+  assert.deepEqual(html.match(/data-moss="(\w+)"/g), ['data-moss="plain"', 'data-moss="edit"', 'data-moss="a2r"'], '一般／照指令／漫改真人（換人／換衣／姿勢已移除）');
   const order = ['id="modeSeg"', 'id="stageTasksBtn"', 'id="mossSubSeg"'].map((k) => html.indexOf(k));
   assert.ok(order[0] < order[1] && order[1] < order[2], '任務鈕要在子導航前面（不獨占一列）');
   assert.match(src, /F\("mossSubSeg"\)\.hidden = !mossImg;/);
   assert.match(src, /F\("mossA2RRow"\)\.hidden = !mossImg \|\| sub !== "a2r";/);
   assert.doesNotMatch(src, /mossTaskRow|function setMossTask|syncMossTask|MOSS_CHARREF/);
+  // 照指令改圖要能被記住（這次的實測就是重啟後它被重置，參考圖根本沒進條件）
+  assert.match(src, /"longEdge", "mossEditFmt", "mossEdit"\]/);
+  assert.match(src, /if \(F\("mossEdit"\)\.checked && fam\(\) === "moss"\) ensureEditLora\(\);/);
+  assert.match(src, /function ensureEditLora\(\)/);
   // Tauri：拖放要交給網頁（否則 HTML5 drop 永遠收不到）
   const mainRs = fs.readFileSync(path.join(__dirname, '../src-tauri/src/main.rs'), 'utf8');
   assert.match(mainRs, /\.disable_drag_drop_handler\(\)/);

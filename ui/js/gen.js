@@ -1,6 +1,7 @@
 /** 目前是哪個 MOSS 子模式（由狀態反推）：掛了 A2R／寫實 LoRA 就是漫改真人 */
 function mossSubCur() {
-  return a2rCur() ? "a2r" : "plain";
+  if (a2rCur()) return "a2r";
+  return editOn() ? "edit" : "plain";
 }
 
 function syncMossSub() {
@@ -20,6 +21,9 @@ function setMossSub(id) {
       if (first) setMossA2R(first.id);
       else toast("這台沒裝 A2R 或 Realism 的 LoRA", "err");
     } else setMossEdit(true);
+  } else if (id === "edit") {
+    setMossA2R("");
+    setMossEdit(true);
   } else {
     setMossA2R("");
     setMossEdit(false);
@@ -766,6 +770,14 @@ function syncA2R() {
   sel.replaceChildren(el("option", { value: "" }, "關"), ...want.map((a) => el("option", { value: a.id }, a.label + (have(a) ? "" : "（未安裝）"))));
   sel.value = cur ? cur.id : "";
 }
+/** 照指令改圖一定要有編輯 LoRA：沒有就掛預設的 chinoll（缺檔才問下載） */
+function ensureEditLora() {
+  if (S.loras.some((l) => l.enabled && /edit|a2r|2real|2anime/i.test(l.name))) return;
+  const l = (app.state?.models?.loras || []).find((x) => MOSS_EDIT.is(x.name));
+  if (!l) return;
+  S.loras.push({ name: l.name, strength: MOSS_EDIT.strength, enabled: true, title: l.title, min: l.min, max: l.max, slider: l.slider });
+}
+
 function setMossEdit(on) {
   F("mossEdit").checked = on;
   // 編輯編碼就是整張重畫：開著時重繪幅度必須是 1（工作流的 KSampler denoise 都是 1），關掉回到 MOSS 圖生圖建議值 0.6
@@ -1712,7 +1724,7 @@ const FORM_IDS = ["mmRatio", "mmMp", "mmTiled", "mmTe", "mmPe", "prompt", "negat
   "hiresOn", "hiresScale", "hiresDenoise", "hiresUpscaler", "ctrlOn", "ctrlType", "ctrlPre", "ctrlStr", "ctrlEnd", "ctrlInvert", "ctrlMossDepth", "ctrlMossColor", "mossTe", "model", "steps", "cfg", "sampler", "scheduler", "turboLora", "seed", "count", "refPixels",
   "stripEngine", "stripTarget", "stripKeep", "stripRefine", "stripDenoise", "stripMerge", "stripExtra", "stripTags", "sheetEngine", "sheetReq",
   "opTop", "opBottom", "opLeft", "opRight", "opFeather", "autoDetail", "detailDenoise", "batchLines",
-  "ipSoft", "fdOn", "fdMax", "fdDenoise", "longEdge", "mossEditFmt"];
+  "ipSoft", "fdOn", "fdMax", "fdDenoise", "longEdge", "mossEditFmt", "mossEdit"];
 
 // 網頁剛打開時，模型、取樣器這些下拉選單還沒有選項（要等 onState 讀到清單）。
 // 這時套進去的值先記在這裡，存表單時照用；不然會存成空字串，重新整理後模型被換回預設、步數卻留著
@@ -1736,6 +1748,7 @@ function applyForm(f) {
   }
   paintOuts();
   F("fdRow").hidden = !F("fdOn").checked;
+  if (F("mossEdit").checked && fam() === "moss") ensureEditLora();
   S.loras = (f.loras || []).map((l) => ({ ...l }));
   if (f.ctrl !== undefined) S.ctrl = f.ctrl;
   if (f.init !== undefined && S.init?.name !== f.init?.name) {
