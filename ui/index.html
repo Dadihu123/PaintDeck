@@ -95,6 +95,7 @@
     <section class="group" id="modelBox">
       <span class="lbl" data-silk="ENGINE">模型</span>
       <div class="cart-slot"><div class="cart-well" id="modelWell"><span class="cart-reels" aria-hidden="true"><i></i><i></i></span><select id="model" aria-label="模型"></select></div></div>
+      <button class="minikey" id="modelDefaultsBtn" type="button" title="這個模型自己的預設參數（步數、CFG、取樣器、尺寸、高解析修復）" aria-label="模型的預設參數">⚙</button>
       <div id="turboRow"><span class="sub">加速 LoRA（只有非 turbo 模型需要）</span><select id="turboLora"><option value="">不使用（30 步、品質優先）</option></select></div>
       <div class="row gap wrap" id="mossAccelRow" hidden><span class="sub inline">MOSS 加速</span><select id="mossAccel" aria-label="MOSS 加速檔"></select><span class="muted sm" id="mossAccelInfo"></span><span class="muted sm">4／8／10／16 步：選了自動掛對應 LoRA、步數（與 CFG）跟著改</span></div>
       <label class="check" id="mossDebandRow" hidden title="MOSS-Image SFT 在天空、漸層、霧、大片單色的地方容易出現直條色帶；勾了自動掛去色帶修正（把第 37～41 層換回 Base 的權重，強度 1.0）"><input type="checkbox" id="mossDeband"> MOSS 去色帶：天空、漸層不出直條紋（SFT 模型用）</label>
@@ -1965,6 +1966,40 @@
         <div class="muted sm">換上去的圖會縮小另存一份，原圖不動。生成結果和圖庫也可以按「設為 LoRA 預覽圖」。</div>
         <button class="akey sm" id="lpvReset" type="button" hidden>還原原本的預覽圖</button>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- 模型自己的預設參數（2026-12-05）：切到這個模型時套用；沒設定的模型照家族預設 -->
+<div class="modal" id="modelDefaultsDlg" hidden>
+  <div class="dialog">
+    <div class="row between"><b>模型的預設參數</b><button class="minikey red" data-close data-ic="power" type="button" aria-label="關閉"></button></div>
+    <p class="muted sm" id="mdDefModel"></p>
+    <p class="muted sm" id="mdDefHint"></p>
+    <div class="row gap wrap">
+      <label>步數 <input type="number" id="mdDefSteps" min="1" max="150" step="1"></label>
+      <label>CFG <input type="number" id="mdDefCfg" min="0" max="30" step="0.1"></label>
+      <label>重繪幅度 <input type="number" id="mdDefDenoise" min="0" max="1" step="0.05"></label>
+    </div>
+    <div class="row gap wrap">
+      <label>取樣器 <select id="mdDefSampler" aria-label="取樣器"></select></label>
+      <label>排程 <select id="mdDefScheduler" aria-label="排程"></select></label>
+    </div>
+    <div class="row gap wrap">
+      <label>寬 <input type="number" id="mdDefW" min="64" max="4096" step="8"></label>
+      <label>高 <input type="number" id="mdDefH" min="64" max="4096" step="8"></label>
+    </div>
+    <label class="check"><input type="checkbox" id="mdDefHiresOn"> 高解析修復</label>
+    <div class="row gap wrap">
+      <label>放大倍率 <input type="number" id="mdDefHiresScale" min="1" max="4" step="0.1"></label>
+      <label>修復重畫 <input type="number" id="mdDefHiresDenoise" min="0" max="1" step="0.05"></label>
+    </div>
+    <p class="muted sm">只記住跟這個模型有關的參數；提示詞、負面詞、種子不會被鎖住。加速 LoRA 會照儲存當下的選擇一起記住。</p>
+    <div class="row gap">
+      <button class="akey sm" id="mdDefFill" type="button">用目前參數填入</button>
+      <span class="grow"></span>
+      <button class="akey sm" id="mdDefClear" type="button">清除這個模型的預設</button>
+      <button class="akey go" id="mdDefSave" type="button">儲存</button>
     </div>
   </div>
 </div>

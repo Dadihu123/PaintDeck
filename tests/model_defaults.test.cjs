@@ -89,6 +89,8 @@ function load(initial = {}) {
     grab('function pick('),
     'let samplerSpecified = {};',
     grab('function snapSamplerDefaults('),
+    'const modelDefaultsMap = () => app.state?.settings?.model_defaults || {};',
+    grab('function applyModelDefaults('),
     grab('function modelDefaults('),
   ].join('\n');
   const context = vm.createContext({

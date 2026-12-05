@@ -107,6 +107,9 @@ pub fn defaults() -> Map<String, Value> {
     m.insert("video_engine".into(), json!(crate::video_wf::BUILTIN));
     // 取代內建功能：{"<家族>.<模式>": "<工作流組代號>"}（image_wf.rs），例如 anima.inpaint
     m.insert("feature_flows".into(), json!({}));
+    // 每個模型自己的預設參數：{"<模型檔名>": {steps, cfg, sampler, scheduler, width, height, hires, denoise, turbo_lora}}
+    // 切到這個模型時走這套；沒有的模型照家族預設（api_models::defaults_set 寫入，白名單欄位）
+    m.insert("model_defaults".into(), json!({}));
     m.extend(pe_defaults());
     m
 }

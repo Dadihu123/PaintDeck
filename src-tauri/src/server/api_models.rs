@@ -7,6 +7,7 @@
 //!   POST /api/models/scan {roots?}（roots＝只掃這些資料夾，沒給＝每顆硬碟）、GET /api/models/scan、POST /api/models/scan/cancel、POST /api/models/scan/apply {dirs}
 //!   GET  /api/models/inventory             每一類有哪些模型檔＋安裝精靈清單還缺哪些
 //!   POST /api/models/delete {root, name}  永久刪除模型總覽中的檔案
+//!   POST /api/models/defaults {model, params|null}  這個模型自己的預設參數（切模型時套用；null＝清除）
 //!   POST /api/models/classify {path}       猜一個檔是哪一類
 //!   PUT  /api/models/upload?name=&kind=    檔案本體當請求內容（拖進設定頁的檔），先寫進 models\_incoming 再歸位
 //!   POST /api/models/import {path, kind}   從電腦裡的路徑複製進來
@@ -232,6 +233,96 @@ pub async fn inventory(State(app): State<Shared>) -> ApiResult {
     })
     .await;
     ok(v)
+}
+
+/// POST /api/models/defaults {model, params|null}：把「這個模型自己的預設參數」存進設定（params 給 null＝清除）。
+/// 切模型時前端先看這份；沒有的模型照家族預設。只收白名單欄位，壞值直接擋掉，不讓它寫進設定檔。
+pub async fn defaults_set(State(app): State<Shared>, Body(body): Body) -> ApiResult {
+    let model = body["model"].as_str().unwrap_or("").trim().to_string();
+    if model.is_empty() || model.len() > 260 {
+        return Err(bad("請提供模型檔名"));
+    }
+    let mut s = settings::load(&app.paths.settings);
+    let mut all = s.get("model_defaults").and_then(Value::as_object).cloned().unwrap_or_default();
+    if body.get("params").is_some_and(Value::is_null) {
+        all.remove(&model);
+    } else {
+        let params = body.get("params").ok_or_else(|| bad("缺少 params"))?;
+        all.insert(model.clone(), sanitize_defaults(params).map_err(bad)?);
+    }
+    s.insert("model_defaults".into(), Value::Object(all.clone()));
+    settings::save(&app.paths.settings, &s).map_err(|e| bad(format!("存不了模型預設：{e}")))?;
+    ok(json!({"ok": true, "model": model, "model_defaults": all}))
+}
+
+/// 白名單的一個數字欄位：有給就要在範圍內（integer＝不能有小數）
+fn num_in(o: &Map<String, Value>, key: &str, lo: f64, hi: f64, integer: bool) -> Result<Option<f64>, String> {
+    let Some(v) = o.get(key) else { return Ok(None) };
+    let n = v.as_f64().ok_or(format!("{key} 要是數字"))?;
+    if !(lo..=hi).contains(&n) {
+        return Err(format!("{key} 要在 {lo}～{hi} 之間"));
+    }
+    if integer && n.fract() != 0.0 {
+        return Err(format!("{key} 要是整數"));
+    }
+    Ok(Some(n))
+}
+
+/// 模型預設參數的白名單（gen.js 的 applyModelDefaults 會用到這些鍵）：不認得的鍵直接丟掉
+fn sanitize_defaults(v: &Value) -> Result<Value, String> {
+    let o = v.as_object().ok_or("預設參數要是物件")?;
+    let mut out = Map::new();
+    if let Some(n) = num_in(o, "steps", 1.0, 150.0, true)? {
+        out.insert("steps".into(), json!(n as u64));
+    }
+    if let Some(n) = num_in(o, "cfg", 0.0, 30.0, false)? {
+        out.insert("cfg".into(), json!(n));
+    }
+    for key in ["sampler", "scheduler"] {
+        if let Some(v) = o.get(key) {
+            let s = v.as_str().ok_or(format!("{key} 要是字串"))?;
+            if s.is_empty() || s.len() > 64 || !s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+                return Err(format!("{key} 格式不對"));
+            }
+            out.insert(key.into(), json!(s));
+        }
+    }
+    for key in ["width", "height"] {
+        if let Some(n) = num_in(o, key, 64.0, 4096.0, true)? {
+            if (n as u64) % 8 != 0 {
+                return Err(format!("{key} 要是 8 的倍數"));
+            }
+            out.insert(key.into(), json!(n as u64));
+        }
+    }
+    if let Some(n) = num_in(o, "denoise", 0.0, 1.0, false)? {
+        out.insert("denoise".into(), json!(n));
+    }
+    if let Some(v) = o.get("turbo_lora") {
+        let s = v.as_str().ok_or("turbo_lora 要是字串")?;
+        if s.len() > 260 {
+            return Err("turbo_lora 太長".into());
+        }
+        out.insert("turbo_lora".into(), json!(s));
+    }
+    if let Some(h) = o.get("hires") {
+        let ho = h.as_object().ok_or("hires 要是物件")?;
+        let mut hout = Map::new();
+        if let Some(b) = ho.get("enabled") {
+            hout.insert("enabled".into(), json!(b.as_bool().ok_or("hires.enabled 要是布林")?));
+        }
+        if let Some(n) = num_in(ho, "scale", 1.0, 4.0, false)? {
+            hout.insert("scale".into(), json!(n));
+        }
+        if let Some(n) = num_in(ho, "denoise", 0.0, 1.0, false)? {
+            hout.insert("denoise".into(), json!(n));
+        }
+        out.insert("hires".into(), Value::Object(hout));
+    }
+    if out.is_empty() {
+        return Err("預設參數是空的".into());
+    }
+    Ok(Value::Object(out))
 }
 
 pub async fn delete(State(app): State<Shared>, Body(body): Body) -> ApiResult {
@@ -883,6 +974,27 @@ pub async fn fetch_listed(State(app): State<Shared>, Body(body): Body) -> ApiRes
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 模型自己的預設參數：只收白名單、數字在範圍內，不認得的欄位（提示詞、種子）不能寫進設定
+    #[test]
+    fn model_defaults_whitelist_and_ranges() {
+        let okv = sanitize_defaults(&json!({
+            "steps": 30, "cfg": 4.5, "sampler": "er_sde", "scheduler": "simple",
+            "width": 1024, "height": 1536, "denoise": 0.6, "turbo_lora": "",
+            "hires": {"enabled": true, "scale": 1.5, "denoise": 0.4},
+            "prompt": "x", "negative": "y", "seed": 7
+        }))
+        .unwrap();
+        assert_eq!((okv["steps"].as_u64(), okv["cfg"].as_f64()), (Some(30), Some(4.5)));
+        assert_eq!(okv["hires"]["enabled"], json!(true));
+        assert!(okv.get("prompt").is_none() && okv.get("seed").is_none(), "不認得的欄位要丟掉：{okv}");
+        // 越界、格式不對、空的都要擋
+        assert!(sanitize_defaults(&json!({"steps": 0})).is_err());
+        assert!(sanitize_defaults(&json!({"cfg": 99})).is_err());
+        assert!(sanitize_defaults(&json!({"width": 1001})).is_err(), "要 8 的倍數");
+        assert!(sanitize_defaults(&json!({"sampler": "euler; rm -rf /"})).is_err());
+        assert!(sanitize_defaults(&json!({})).is_err());
+    }
 
     /// 同名模型同時收件：各自的暫存資料夾、各自的檔；歸位不覆寫，第二份等分類時帶 id 找得到
     #[test]

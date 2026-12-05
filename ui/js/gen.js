@@ -341,6 +341,11 @@ export function init() {
 
   for (const k of ["steps", "cfg"]) F(k).addEventListener("input", () => { samplerSpecified[k] = true; });
   F("model").onchange = () => { modelDefaults(); familySwitch(); save(); swapCart(); assetDrawer?.refresh(); };
+  // 模型自己的預設參數：⚙ 打開彈窗，可儲存／清除；切到有預設的模型時 modelDefaults() 會先套用
+  F("modelDefaultsBtn").onclick = mdOpen;
+  F("mdDefFill").onclick = () => mdWrite(currentSamplerSet());
+  F("mdDefSave").onclick = mdSave;
+  F("mdDefClear").onclick = mdClear;
   // 工作流參數面板（選了「⚙ 生圖工作流」才出現）、把內建功能匯出成 ComfyUI 工作流
   wfpanel.init({ adopt: adoptSampler });
   F("exportGraph").onclick = exportBuiltin;
@@ -355,7 +360,7 @@ export function init() {
   F("dirsPendingGo").onclick = restartForDirs;
   F("comfyUpdatedGo").onclick = restartForUpdate;
   F("dirsPendingHide").onclick = () => { store.set("dirsPendingHide", dirsPendingSig(app.state?.models?.dirs_pending)); F("dirsPending").hidden = true; };
-  F("turboLora").onchange = () => { modelDefaults(); save(); };
+  F("turboLora").onchange = () => { modelDefaults(false); save(); };
   F("mossAccel").onchange = (e) => setMossAccel(e.target.value);
   F("mossDeband").onchange = (e) => setMossDeband(e.target.checked);
   F("mossEdit").onchange = (e) => setMossEdit(e.target.checked);
@@ -1071,7 +1076,99 @@ function isOfficialTurbo() {
 // 下拉選單有這個選項才換（ComfyUI 版本不同，清單可能不一樣）
 function pick(id, v) { if ([...F(id).options].some((o) => o.value === v)) F(id).value = v; }
 
-function modelDefaults() {
+// ---------------------------------------------------------------- 模型自己的預設參數
+// data\settings.json 的 model_defaults：{"<模型檔名>": {steps, cfg, sampler, scheduler, width, height, hires, denoise, turbo_lora}}
+// 切到這個模型時先套這套；沒有的模型照下面的家族預設（2026-12-05：新下載的 checkpoint 不用每次手動調）
+const modelDefaultsMap = () => app.state?.settings?.model_defaults || {};
+
+/** 把某個模型自己的預設套到表單上（存檔由呼叫端做；只碰取樣、尺寸、hires、重繪幅度） */
+function applyModelDefaults(md) {
+  samplerSpecified = {};
+  if (md.steps != null) F("steps").value = md.steps;
+  if (md.cfg != null) F("cfg").value = md.cfg;
+  if (md.sampler) pick("sampler", md.sampler);
+  if (md.scheduler) pick("scheduler", md.scheduler);
+  if (md.width != null) F("width").value = md.width;
+  if (md.height != null) F("height").value = md.height;
+  if (md.denoise != null) { F("denoise").value = md.denoise; F("denoiseOut").textContent = F("denoise").value; }
+  if (md.turbo_lora !== undefined) F("turboLora").value = md.turbo_lora || "";
+  if (md.hires) {
+    F("hiresOn").checked = !!md.hires.enabled;
+    if (md.hires.scale != null) F("hiresScale").value = md.hires.scale;
+    if (md.hires.denoise != null) F("hiresDenoise").value = md.hires.denoise;
+  }
+}
+
+/** 表單目前這一套（存成模型預設、或按「用目前參數填入」時用） */
+const currentSamplerSet = () => ({
+  steps: +F("steps").value, cfg: +F("cfg").value, sampler: F("sampler").value, scheduler: F("scheduler").value,
+  width: +F("width").value, height: +F("height").value, denoise: +F("denoise").value,
+  hires: { enabled: F("hiresOn").checked, scale: +F("hiresScale").value, denoise: +F("hiresDenoise").value },
+});
+
+/** 把一套參數寫進彈窗的欄位（下拉的選項照生成頁這台 ComfyUI 有的） */
+function mdWrite(v) {
+  F("mdDefSteps").value = v.steps ?? "";
+  F("mdDefCfg").value = v.cfg ?? "";
+  F("mdDefDenoise").value = v.denoise ?? "";
+  F("mdDefW").value = v.width ?? "";
+  F("mdDefH").value = v.height ?? "";
+  F("mdDefHiresOn").checked = !!v.hires?.enabled;
+  F("mdDefHiresScale").value = v.hires?.scale ?? "";
+  F("mdDefHiresDenoise").value = v.hires?.denoise ?? "";
+  for (const [id, src, key] of [["mdDefSampler", "sampler", "sampler"], ["mdDefScheduler", "scheduler", "scheduler"]]) {
+    const t = F(id), from = F(src);
+    t.replaceChildren(...[...from.options].map((o) => el("option", { value: o.value }, o.textContent)));
+    t.value = v[key] && [...t.options].some((o) => o.value === v[key]) ? v[key] : from.value;
+  }
+}
+
+function mdOpen() {
+  const model = F("model").value;
+  if (!model || fam() === "custom") return toast("工作流組沒有模型預設：先選一個模型", "err");
+  const cur = modelDefaultsMap()[model] || null;
+  F("mdDefModel").textContent = "模型：" + model;
+  F("mdDefHint").textContent = cur
+    ? "這個模型有自己的預設，切到它時會套用下面這些；按「清除」就回到家族預設。"
+    : "這個模型目前照家族預設。填好按「儲存」就會變成它自己的預設，以後切到它自動套用。";
+  const base = currentSamplerSet();
+  mdWrite({ ...base, ...(cur || {}), hires: { ...base.hires, ...(cur?.hires || {}) } });
+  openModal("#modelDefaultsDlg");
+}
+
+async function mdSave() {
+  const model = F("model").value;
+  const params = {
+    steps: +F("mdDefSteps").value, cfg: +F("mdDefCfg").value, sampler: F("mdDefSampler").value, scheduler: F("mdDefScheduler").value,
+    width: +F("mdDefW").value, height: +F("mdDefH").value, denoise: +F("mdDefDenoise").value,
+    turbo_lora: F("turboLora").value || "",
+    hires: { enabled: F("mdDefHiresOn").checked, scale: +F("mdDefHiresScale").value, denoise: +F("mdDefHiresDenoise").value },
+  };
+  try {
+    const r = await api("/api/models/defaults", { json: { model, params } });
+    (app.state.settings ||= {}).model_defaults = r.model_defaults;
+    toast(`已存成「${model}」的預設`, "ok");
+    closeModal("#modelDefaultsDlg");
+    modelDefaults(); save();
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function mdClear() {
+  const model = F("model").value;
+  try {
+    const r = await api("/api/models/defaults", { json: { model, params: null } });
+    (app.state.settings ||= {}).model_defaults = r.model_defaults;
+    toast(`已清除，這個模型回到家族預設`, "ok");
+    closeModal("#modelDefaultsDlg");
+    modelDefaults(); save();
+  } catch (e) { toast(e.message, "err"); }
+}
+
+function modelDefaults(useSaved = true) {
+  // 切模型＝套這個模型自己的預設；改加速 LoRA／官方 Turbo 開關＝重算家族預設（useSaved=false），
+  // 不然預設會把剛算好的步數蓋回去
+  const saved = useSaved ? modelDefaultsMap()[F("model").value] : null;
+  if (saved) { applyModelDefaults(saved); modelHint(); return; }
   samplerSpecified = {};
   // 加速 LoRA 只給 MOSS 用，換到別的模型就拿掉
   if (fam() !== "moss" && S.loras.some((l) => accelOf(l.name) || MOSS_DEBAND.is(l.name))) {
@@ -1555,7 +1652,7 @@ async function sweep(l) {
 function renderLoras() {
   // 開關官方 Turbo LoRA 會換排程：步數、CFG 跟著改（第一次只記下狀態，不蓋掉存檔裡的設定）
   const ot = isOfficialTurbo();
-  if (S.officialTurbo !== undefined && ot !== S.officialTurbo) { S.officialTurbo = ot; modelDefaults(); }
+  if (S.officialTurbo !== undefined && ot !== S.officialTurbo) { S.officialTurbo = ot; modelDefaults(false); }
   S.officialTurbo = ot;
   if (fam() === "moss") syncAccel();
   F("mossDeband").checked = debandOn();
