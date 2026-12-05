@@ -315,7 +315,11 @@ async fn open(job: &Job<'_>, url: &str, have: u64, part: Option<&Path>) -> Resul
         return Err(Retry("續傳位置不對，重新下載".into()));
     }
     if code >= 400 {
-        return Err(if code >= 500 || code == 429 { Retry(format!("伺服器忙線中（HTTP {code}）")) } else { NoFile(format!("下載失敗（HTTP {code}）")) });
+        return Err(if code >= 500 || code == 429 {
+            Retry(format!("伺服器忙線中（HTTP {code}）"))
+        } else {
+            NoFile(not_found_msg(url, &host, code))
+        });
     }
     if !r.status().is_success() {
         return Err(NoFile(format!("下載失敗（HTTP {code}）")));
@@ -348,6 +352,23 @@ fn is_hf(host: &str) -> bool {
 /// 回應是網頁不是檔案。Civitai 連純文字也不是檔案（錯誤、登入頁）
 fn is_page(ctype: &str, host: &str) -> bool {
     ctype.starts_with("text/html") || ctype.starts_with("application/xhtml") || (is_civitai(host) && ctype.starts_with("text/"))
+}
+
+/// 4xx 的訊息要帶「哪個站、哪個路徑」，不然只知道 404 查不出原因（query 不帶，免得把 token 印出來）
+fn not_found_msg(url: &str, host: &str, code: u16) -> String {
+    let path = reqwest::Url::parse(url)
+        .ok()
+        .map(|u| u.path().to_string())
+        .filter(|p| !p.is_empty())
+        .unwrap_or_default();
+    let hint = if is_civitai(host) && code == 404 {
+        "（C 站的 404 常見原因：這個版本已刪除、貼到別人未公開的版本、或模型是付費／需先在網站同意授權）"
+    } else if is_civitai(host) && code == 401 {
+        "（C 站要求登入：到「設定」確認 Civitai API key，或先在網站登入並同意授權）"
+    } else {
+        ""
+    };
+    format!("下載失敗（HTTP {code}）：{host}{path}{hint}")
 }
 
 fn login_msg(host: &str) -> String {
@@ -466,6 +487,18 @@ fn parse_range(v: &str) -> Option<CRange> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn not_found_message_names_host_and_path_without_query() {
+        let m = super::not_found_msg("https://civitai.com/api/download/models/123?token=secret", "civitai.com", 404);
+        assert!(m.contains("civitai.com/api/download/models/123"), "{m}");
+        assert!(m.contains("404"), "{m}");
+        assert!(!m.contains("secret"), "不能把 query 印出來：{m}");
+        assert!(m.contains("付費") || m.contains("已刪除"), "C 站的 404 要給原因：{m}");
+        let h = super::not_found_msg("https://example.com/a/b.bin", "example.com", 404);
+        assert!(h.contains("example.com/a/b.bin"), "{h}");
+    }
+
+
     use super::*;
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
