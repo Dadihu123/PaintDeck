@@ -192,14 +192,16 @@ fn mark_installed(items: &mut [Value], have: &HashSet<String>) {
             for v in vs {
                 let files: Vec<&Value> = v["files"].as_array().into_iter().flatten().collect();
                 let models: Vec<&Value> = files.iter().copied().filter(|f| civitai_modelish(f)).collect();
-                let hit = if models.is_empty() {
-                    files.iter().any(|f| {
-                        f["primary"] == true && f["name"].as_str().is_some_and(|n| have.contains(&n.to_lowercase()))
-                    })
-                } else {
-                    models.iter().all(|f| f["name"].as_str().is_some_and(|n| have.contains(&n.to_lowercase())))
-                };
+                let has = |f: &&Value| f["name"].as_str().is_some_and(|n| have.contains(&n.to_lowercase()));
+                let pool: Vec<&Value> = if models.is_empty() { files.clone() } else { models.clone() };
+                let present = pool.iter().filter(|f| has(f)).count();
+                let all = !pool.is_empty() && present == pool.len();
+                // installed＝這個版本「至少有一個」模型檔在（使用者要看得出來「已有」）；
+                // partial＝只有一部分（例如只裝了 int8、沒有 bf16）→ 介面顯示「已安裝（部分）」。
+                let hit = present > 0;
                 v["installed"] = json!(hit);
+                v["installed_all"] = json!(all);
+                v["installed_partial"] = json!(hit && !all);
                 any |= hit;
             }
         }
@@ -333,6 +335,29 @@ pub async fn files(State(app): State<Shared>, Query(m): Query<HashMap<String, St
 }
 
 // ---------------------------------------------------------------- 下載
+/// 用檔名去 C 站版本資料裡回查正確的檔案：拿到帶 fileId 的 downloadUrl 與大小。
+/// 為什麼要回查：版本層級的 /api/download/models/{版本} 會給「primary」（常是 int8），
+/// 存成 bf16 的檔名但內容是 int8 — 使用者實測就是這樣（5.4GB 卻叫 bf16）。
+async fn civitai_file_by_name(app: &Shared, model_id: i64, version: Option<i64>, name: &str) -> Option<(String, Option<u64>)> {
+    let m = app
+        .civitai
+        .get_json(&format!("{}/models/{model_id}", crate::civitai::API), &[])
+        .await
+        .ok()?;
+    let vs = m["modelVersions"].as_array()?;
+    let v = match version {
+        Some(vid) => vs.iter().find(|v| v["id"].as_i64() == Some(vid))?,
+        None => vs.first()?,
+    };
+    let f = v["files"]
+        .as_array()?
+        .iter()
+        .find(|f| f["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))?;
+    let url = f["downloadUrl"].as_str()?.to_string();
+    let size = f["sizeKB"].as_f64().map(|k| (k * 1024.0).round() as u64);
+    Some((url, size))
+}
+
 /// C 站非 LoRA 的檔：下載網址只收 https://civitai.com/api/download/models/…
 fn civitai_url_ok(u: &str) -> bool {
     reqwest::Url::parse(u).is_ok_and(|u| u.scheme() == "https" && u.host_str() == Some("civitai.com") && u.path().starts_with("/api/download/models/"))
@@ -366,12 +391,22 @@ pub async fn download(State(app): State<Shared>, Body(b): Body) -> ApiResult {
                 let key = app.civitai.start_download_file(model_id, version, if base.is_empty() { "*" } else { &base }, Some(name));
                 return ok(json!({"ok": true, "via": "civitai", "key": key}));
             }
-            let url = tx(&f["url"]);
+            // 以「檔名」回查 C 站版本資料為準：拿到的一定是這個檔案的 downloadUrl（帶 fileId）與正確大小
+            let (url, size) = match civitai_file_by_name(&app, model_id, version, &name).await {
+                Some((u, sz)) => (u, sz),
+                None => {
+                    let u = tx(&f["url"]);
+                    if !civitai_url_ok(&u) {
+                        return Err(bad(format!("C 站找不到「{name}」這個檔案，下載網址也不對")));
+                    }
+                    (u, None)
+                }
+            };
             if !civitai_url_ok(&url) {
                 return Err(bad("C 站的下載網址不對"));
             }
             let key = crate::settings::civitai_key(&crate::settings::load(&app.paths.settings));
-            let k = super::api_models::Known { url, name, size: None, sha256: sha, kind: class, sub: None, bearer: Some(key).filter(|k| !k.is_empty()), cookie: None };
+            let k = super::api_models::Known { url, name, size, sha256: sha, kind: class, sub: None, bearer: Some(key).filter(|k| !k.is_empty()), cookie: None };
             ok(json!({"ok": true, "via": "models", "id": super::api_models::download_known(&app, k, None)}))
         }
         "modelscope" => {
