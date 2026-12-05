@@ -172,3 +172,13 @@ test('關加速時：掛了漫改真人就回它的工作流步數（Realism 40�
   assert.match(g, /for l in slow\.into_iter\(\)\.chain\(speed\)/);
   assert.match(g, /fn speed_lora_always_last\(\)/);
 });
+
+test('切換漫改真人時：觸發詞與下拉同步不會被渲染錯誤吃掉', () => {
+  const fn = src.slice(src.indexOf('function setMossA2R('), src.indexOf('function syncA2R('));
+  const iRender = fn.indexOf('safeRenderLoras()');
+  const iWord = fn.indexOf('addPromptWord(pick.trigger)');
+  const iSync = fn.lastIndexOf('syncA2R(); save();');   // 函式裡前面「取消」分支也有一處，取最後一個
+  assert.ok(iRender > 0 && iWord > iRender && iSync > iWord, '順序要是 渲染 → 觸發詞 → 同步/存檔');
+  assert.match(src, /function safeRenderLoras\(\)/);
+  assert.match(src, /window\.addEventListener\("error", \(e\) => surfaceError\(e\.message\)\)/);
+});

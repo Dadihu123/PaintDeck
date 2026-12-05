@@ -186,6 +186,17 @@ const FADER_OUTS = [["denoise", "denoiseOut"], ["ipGrow", "ipGrowOut"], ["ipBlur
     ["hiresScale", "hiresScaleOut"], ["hiresDenoise", "hiresDenoiseOut"], ["ctrlStr", "ctrlStrOut"], ["ctrlEnd", "ctrlEndOut"], ["stripDenoise", "stripDenoiseOut"],
     ["opFeather", "opFeatherOut"], ["detailDenoise", "detailDenoiseOut"], ["ipSoft", "ipSoftOut"], ["fdDenoise", "fdDenoiseOut"]];
 
+// 任何未攔截的錯誤都要跳出來：以前這裡出錯是「靜默失敗」，只看得到部分欄位有變
+const shownErrors = new Set();
+function surfaceError(msg) {
+  const m = String(msg || "未知錯誤");
+  if (shownErrors.has(m)) return;
+  shownErrors.add(m);
+  try { toast(`介面錯誤：${m}`, "err"); } catch { /* toast 自己也壞就放棄 */ }
+}
+window.addEventListener("error", (e) => surfaceError(e.message));
+window.addEventListener("unhandledrejection", (e) => surfaceError(e.reason?.message || e.reason));
+
 export function init() {
   viewsrc.init(show, enableActions);
   prompttabs.init(defaultNeg);
@@ -914,9 +925,10 @@ function setMossA2R(id) {
   if (pick.wantModel === "base" && !mv.includes("base")) toast(`${pick.label} 的參考工作流用 base 模型（moss_image_base…）；SFT 上轉寫實會弱一些`, "err");
   if (pick.wantModel === "sft" && mv.includes("base")) toast(`${pick.label} 的參考工作流用 SFT 模型（moss_image_sft…）；base 上效果會不一樣`, "err");
   // 編輯 LoRA 只有 edit 編碼才有效：沒開就順便開（會自己補 chinoll 的判斷在 setMossEdit 裡）
-  if (!F("mossEdit").checked) setMossEdit(true); else renderLoras();
+  if (!F("mossEdit").checked) setMossEdit(true);
+  else safeRenderLoras();
+  // 觸發詞、下拉同步、存檔一定要跑：就算上面渲染出錯也不能被吃掉（之前就是這樣「只換步數」）
   addPromptWord(pick.trigger);
-  if (accelCur() && accelCur().id === "4") toast("4 步加速配編輯 LoRA 很容易崩，建議把「MOSS 加速」改成 8 步以上", "err");
   syncA2R(); save();
 }
 
@@ -1716,6 +1728,16 @@ async function sweep(l) {
     toast(`已送出 ${vals.length} 張：「${l.title || l.name}」強度 ${vals.join("／")}，種子固定 ${p.seed}`, "ok");
   } catch (e) {
     toast("無法開始：" + e.message, "err");
+  }
+}
+
+/** 渲染 LoRA 卡匣；出錯也不能讓呼叫者的後續動作（觸發詞、同步）被跳過 */
+function safeRenderLoras() {
+  try {
+    renderLoras();
+  } catch (e) {
+    console.error("renderLoras 失敗", e);
+    toast(`LoRA 卡匣顯示失敗：${e?.message || e}`, "err");
   }
 }
 
