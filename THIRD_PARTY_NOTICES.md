@@ -10,6 +10,7 @@
 | `resources/extras/h3_infinite.tar.gz` | [Herrgotts H3 Infinite Continuation Suite](https://github.com/HerrgottMargott/Herrgotts-H3-Infinite-Continuation-Suite) commit `4b1edd6`（v1.4）的執行檔案（完整 Python 原始碼＋LICENSE，見同資料夾的 `h3_infinite.txt`）。H3 長片第一次開拍時用 ssh 裝到雲端 ComfyUI | GPL-3.0（HerrgottMargott） |
 | `resources/extras/fablecut/` | [FableCut](https://www.npmjs.com/package/fablecut) 瀏覽器剪輯台，加上中文化與配色（`anima-i18n.js`、`anima-style.css`） | MIT（Copyright (c) 2026 ronak-create），全文見該資料夾的 `LICENSE` |
 | `resources/extras/fablecut/library/fonts/` | FableCut 附的 Google Fonts 字型 | SIL Open Font License 1.1，清單見該資料夾的 `LICENSES.md` |
+| `ui/workshop/pixel-art-lighter.html` | [Pixel Art Lighter](https://github.com/RedHatSprite/pixel-art-lighter) v3.6.1（作者 Red Hat Sprite），像素畫的光照預覽＋法線圖／光照遮罩產生器，單檔 HTML 原樣放在工坊頁的 iframe 裡（沒有改一行程式；工坊只負責送圖進去、把匯出的 PNG 存進圖庫） | MIT（Copyright (c) 2026 Red Hat Sprite），授權全文在檔案開頭的註解裡 |
 | `ui/vendor/three/` | [three.js](https://threejs.org/)（`three.module.min.js`、`MarchingCubes.js`、`RoomEnvironment.js`） | MIT（Copyright 2010-2024 Three.js Authors），全文見 `ui/vendor/three/LICENSE` |
 | `ui/vendor/opencc-t2cn.js` | [opencc-js](https://github.com/nk2028/opencc-js) 的繁轉簡（台灣詞→大陸詞）字典與轉換程式 | MIT，全文見 `ui/vendor/LICENSE-opencc-js.txt`；字典資料來自 [OpenCC](https://github.com/BYVoid/OpenCC)（Apache-2.0） |
 | `resources/tags/t2s_chars.json` | 繁→簡逐字對照（`tools/make_t2s_chars.mjs` 用上面的 opencc-js 產生，給簡體輸入找 tag、姿勢用） | 字典資料來自 [OpenCC](https://github.com/BYVoid/OpenCC)（Apache-2.0） |

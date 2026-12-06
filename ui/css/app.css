@@ -2636,3 +2636,28 @@ html.solo .side-nav { display: none; }
 .ck-pick:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
 /* 沒有伴生圖的模型卡：不要留一大塊 3:4 的黑框，改成矮一點的資訊條 */
 .ck-card .ph.none { aspect-ratio: 16 / 7; min-height: 88px; }
+
+/* 工坊（workshop.js，2026-12-06）：左邊工具清單、右邊工作區。
+   工具本身是 iframe（像素法線是單檔 MIT 工具，不重寫），所以工作區一定要有固定高度，
+   不然 iframe 會塌成 0（它裡面的版面是 height:100%）。 */
+.ws { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 10px; min-height: 0; }
+.ws-tools { display: flex; flex-direction: column; gap: 6px; padding: 4px; overflow-y: auto; }
+.ws-tool { display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  padding: 8px 10px; border-radius: 5px; cursor: pointer; text-align: left;
+  background: var(--key); color: var(--label); border: 1px solid var(--groove);
+  box-shadow: 0 1px 0 var(--key-side); }
+.ws-tool b { font-size: 13px; }
+.ws-tool small { font-size: 10px; color: var(--label-dim); }
+.ws-tool:hover:not(:disabled) { background: var(--key-hi, var(--key)); }
+.ws-tool.on { background: var(--acc); border-color: var(--acc); color: #2b1a06; }
+.ws-tool.on small { color: #4a2f0d; }
+.ws-tool.soon { opacity: .55; cursor: not-allowed; }
+.ws-main { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; }
+.ws-bar { flex-wrap: wrap; gap: 6px; }
+.ws-bar #wsDesc { max-width: 42ch; }
+.ws-stage { position: relative; flex: 1; min-height: 420px; border-radius: 6px; overflow: hidden;
+  background: #272a30; border: 1px solid var(--groove); }
+.ws-stage.over { outline: 2px dashed var(--acc); outline-offset: -4px; }
+.ws-stage iframe { display: block; width: 100%; height: 100%; border: 0; }
+.ws-hint { padding: 0 2px 2px; }
+@media (max-width: 780px) { .ws { grid-template-columns: 1fr; } .ws-tools { flex-direction: row; flex-wrap: wrap; } }

@@ -79,6 +79,10 @@
           <button class="pkey" data-page="train" data-ic="punch" type="button" title="訓練" aria-label="訓練"><span class="n">11</span><span class="led"></span><span class="sn-name">訓練</span></button>
         </div>
         <div class="sn-group">
+          <div class="sn-lbl">工坊</div>
+          <button class="pkey" data-page="workshop" data-ic="punch" type="button" title="工坊：像素法線、摳圖、轉 SVG、圖層拆分（處理任何一張圖，跟遊戲無關）" aria-label="工坊"><span class="n">16</span><span class="led"></span><span class="sn-name">工坊</span></button>
+        </div>
+        <div class="sn-group">
           <div class="sn-lbl">系統</div>
           <button class="pkey" data-page="api" data-ic="chip" type="button" title="API" aria-label="API"><span class="n">12</span><span class="led"></span><span class="sn-name">API</span></button>
           <button class="pkey" data-page="settings" data-ic="faders" type="button" title="設定（Alt＋0）" aria-label="設定"><span class="n">15</span><span class="led"></span><span class="sn-name">設定</span></button>
@@ -787,6 +791,32 @@
     <details class="info-tip"><summary aria-label="說明" title="說明">ⓘ</summary><div class="info-pop lora-library-note">用途會依「讓助手認識 LoRA」的結果、Civitai 標籤與檔名自動分類；卡片可自行改分類與標籤。搜尋框也能找所有標籤；大量清單會分批顯示。</div></details>
   </div>
   <div class="lib-scroll"><div class="cards" id="loraGrid"></div><div class="center"><button class="akey" id="loraMore" type="button" hidden>載入更多</button></div></div>
+  </section>
+</main>
+
+<!-- ======================= 工坊（workshop.js） ======================= -->
+<!-- 為什麼獨立一頁：摳圖、轉 SVG、圖層拆分、像素法線都是「處理任何一張圖」，跟遊戲管線無關。
+     遊戲那組之後只放精靈表／Tileset／3D 這種「輸出給引擎吃」的東西。
+     P0 只有像素法線能用（單檔 MIT 工具，同源 iframe）；其餘三個先列出來、標「還沒接」。 -->
+<main id="page-workshop" class="page">
+  <section class="panel lib screws ws">
+    <aside class="ws-tools" id="wsTools" aria-label="工坊工具"></aside>
+    <div class="ws-main">
+      <div class="toolbar ws-bar">
+        <b id="wsHead">工坊</b>
+        <span class="muted sm clamp-desc" id="wsDesc"></span>
+        <span class="grow"></span>
+        <button class="akey sm" id="wsFromGallery" type="button" data-ic="slides" title="從圖庫挑一張送進來（用原圖 /img/<id>，不是縮圖）">從圖庫選</button>
+        <button class="akey sm" id="wsPickFile" type="button" data-ic="folder" title="從電腦選一張圖（PNG／JPEG／WebP；工具只吃 PNG，會自動轉）">選檔案</button>
+        <button class="akey sm" id="wsTakeNormal" type="button" data-ic="floppy" title="把工具現在的法線圖存進圖庫">取回法線圖</button>
+        <button class="akey sm" id="wsTakeMask" type="button" data-ic="floppy" title="把工具現在的光照遮罩存進圖庫">取回光照遮罩</button>
+        <details class="info-tip"><summary aria-label="說明" title="說明">ⓘ</summary><div class="info-pop lora-library-note">這頁是 Pixel Art Lighter v3.6.1（MIT，作者 Red Hat Sprite）的原檔，沒有改一行程式：送圖進去、調光、按它的 Generate／Export，「取回」是攔它匯出的 PNG 直接存進圖庫。拖一張圖到右邊也可以。</div></details>
+      </div>
+      <div class="ws-stage" id="wsStage">
+        <iframe id="wsFrame" title="像素法線（Pixel Art Lighter）" allow="clipboard-read; clipboard-write"></iframe>
+      </div>
+      <div class="muted sm ws-hint" id="wsHint">先按「從圖庫選」或拖一張圖進來，右邊就會出現光照預覽；調好光源按工具的「Generate Normal」，再按上面的「取回法線圖」。</div>
+    </div>
   </section>
 </main>
 
