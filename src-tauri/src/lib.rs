@@ -52,6 +52,7 @@ pub mod shotsheet;
 pub mod shot_spec;
 pub mod skills;
 pub mod studio;
+pub mod tela;
 pub mod tagclean;
 pub mod train;
 pub mod tagger;

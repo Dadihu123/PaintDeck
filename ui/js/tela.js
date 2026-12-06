@@ -1,19 +1,16 @@
 /**
  * Tela 快車道：在 H3 影片台左欄插一張卡片，用 MiniMax-H3 的原生 C++/CUDA 引擎出片。
  *
- * 為什麼是「橋接」而不是直接叫後端：tela 是獨立程式（見 tela_bridge.mjs），
- * 繪匣的後端沒有它的路由；卡片直接跟 http://127.0.0.1:8199 說話。
+ * 引擎由繪匣自己的後端管理（src-tauri/src/tela.rs、server/api_tela.rs）：後端會起停
+ * tela.exe、送渲染、收成品，所以這裡一律同源請求 /api/tela/*，不需要另一個服務或 port。
  * 素材與提示詞沿用這頁現有的素材板和提示詞框，不另外做一套。
  *
  * 不支援（會提示）：ControlNet 控制影片、RefMods 鎖臉、高畫質二采、SelfLift、GGUF 模型。
  */
-import { toast, store } from "./util.js";
+import { toast } from "./util.js";
 
-// 橋接的 port。預設 8199，但 8199 同時是「AI 改寫」llama-server 的固定位置，
-// 兩個一起跑會撞（2026-12-03 診斷包 diag-1796229035105：橋接占著 8199，llama-server 綁不上就退出）。
-// 橋接要換 port 就兩邊一起換：這裡用 store 的 tela_port 覆寫，橋接那支用 TELA_PORT／--port。
-const PORT = +store.get("tela_port", 8199) || 8199;
-const BASE = `http://127.0.0.1:${PORT}`;
+// 同源：引擎的路由就在繪匣自己的後端（不會跟 llama-server 的 8199 撞）
+const BASE = "";
 const UI = {};
 
 let inputs = () => ({});
@@ -126,7 +123,7 @@ async function go() {
     paintStatus("已送出…", "busy");
     poll = setTimeout(pollState, 1200);
   } catch (e) {
-    paintStatus(`送不出去：${e.message}（橋接有開嗎？見下面的說明）`, "err");
+    paintStatus(`送不出去：${e.message}`, "err");
   } finally {
     UI.go.disabled = false;
   }
@@ -175,7 +172,7 @@ async function refresh() {
     UI.go.disabled = !info.checkpoint;
     UI.hint.textContent = info.serve?.ready ? "tela serve 已在跑（顯存被佔著）" : "tela serve 閒置中，按「產生」時會自動載入";
   } catch (e) {
-    paintStatus(`橋接沒開：先雙擊「啟動 Tela 橋接.bat」（或 node data\\tools\\tela\\tela_bridge.mjs --port ${PORT}）。注意 ${PORT} 不能跟 AI 改寫的 llama-server 搶同一個 port`, "err");
+    paintStatus(`Tela 引擎沒回應：先確認 data\tools\tela\bin\tela.exe 在，且 H3 INT4 權重放在 models\diffusion_models（設定：${e.message}）`, "err");
     UI.go.disabled = true;
   }
 }
@@ -219,7 +216,7 @@ export function init(inputFn) {
   UI.stop = el("button", { class: "akey sm", type: "button", onclick: stopRun }, "停止");
   UI.save = el("button", { class: "akey sm", type: "button", onclick: saveToGallery, disabled: "" }, "存進圖庫");
   UI.idle = el("button", { class: "akey sm", type: "button", onclick: idle }, "釋放顯存");
-  UI.status = el("div", { class: "muted sm" }, "檢查橋接…");
+  UI.status = el("div", { class: "muted sm" }, "檢查引擎…");
   UI.hint = el("div", { class: "muted sm" }, "");
   UI.bar = el("div", { style: "height:4px;width:0;background:var(--accent,#7bd);transition:width .4s" });
   UI.video = el("video", { controls: "", playsinline: "", style: "width:100%;border-radius:6px;margin-top:6px", hidden: "" });

@@ -42,6 +42,7 @@ mod api_models;
 mod api_update;
 mod api_cache;
 mod api_diagnostics;
+mod api_tela;
 mod api_train;
 mod train_ms;
 mod train_kohaku;
@@ -657,6 +658,13 @@ pub fn router(app: Shared) -> Router {
         .route("/api/nodes", get(api_nodes::overview).post(api_nodes::save))
         .route("/api/nodes/test", post(api_nodes::test))
         // H3 影片台（導演頁的「H3 影片」分頁）
+        .route("/api/tela/info", get(api_tela::info))
+        .route("/api/tela/render", post(api_tela::render))
+        .route("/api/tela/state", get(api_tela::state))
+        .route("/api/tela/file", get(api_tela::file))
+        .route("/api/tela/save", post(api_tela::save))
+        .route("/api/tela/stop", post(api_tela::stop))
+        .route("/api/tela/idle", post(api_tela::idle))
         .route("/api/h3/info", get(api_h3::info))
         // 素材用 base64 包在 JSON 裡送（影片 15 秒以內、網頁擋 150MB 的檔，base64 多三分之一）：放寬全站 64MB 的限制。再大要改成串流上傳（大 JSON 很吃記憶體）
         .route("/api/h3/media", post(api_h3::media).layer(DefaultBodyLimit::max(220 * 1024 * 1024)))
