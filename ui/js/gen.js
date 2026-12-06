@@ -354,6 +354,10 @@ export function init() {
   F("qwen21Swap").onclick = openSwap;
   F("swapPickBase").onclick = () => takeSwap("base");
   F("swapPickSrc").onclick = () => takeSwap("src");
+  F("swapFileBase").onclick = () => takeSwapFile("base");
+  F("swapFileSrc").onclick = () => takeSwapFile("src");
+  F("swapAssetBase").onclick = () => browseSwapAssets("base");
+  F("swapAssetSrc").onclick = () => browseSwapAssets("src");
   F("swapGo").onclick = applySwap;
   F("qwen21Cache").onchange = () => save();
   F("ipMethod").onchange = () => { F("denoise").value = F("ipMethod").value === "lllite" ? 1 : 0.75; F("denoiseOut").textContent = F("denoise").value; save(); };
@@ -427,7 +431,7 @@ export function init() {
     F("cmpBar").onpointerup = () => { F("cmpBar").onpointermove = null; F("cmpBar").onpointerup = null; };
   });
   F("initFromGallery").onclick = () => pickFromGallery(async (rec) => setInit(await api("/api/to_input", { json: { id: rec.id } })));
-  F("maskEdit").onclick = () => S.init && mask.open(S.init, (m) => { S.mask = m; showInit(); });
+  F("maskEdit").onclick = () => S.init && mask.open(S.init, afterMask);
   F("initTagger").onclick = () => S.init && tagger.open({ name: S.init.name }, applyTags, fam(), triggerWords);
   // 提示詞卡的「反推」（2026-11-23）：圖生圖這類有輸入圖就推輸入圖，否則推觀景窗目前那張成品，都沒有就挑一張檔案
   F("promptTagger").onclick = async () => {
@@ -1152,13 +1156,31 @@ function setQwen21Act(id) {
     : `${act.label}：這台沒有這顆 LoRA（${act.file}），觸發詞已寫好，掛上 LoRA 才會有效`, l ? "ok" : "err");
 }
 
+/** 塗完遮罩：小面積改動（<30%）自動掛一致性 LoRA，並講清楚怎麼取消 */
+function afterMask(m) {
+  S.mask = m;
+  showInit();
+  const cov = typeof m?.coverage === "number" ? m.coverage : null;
+  if (cov == null || cov >= 0.3 || fam() !== "qwen21" || F("ipArea").value !== "masked") return;
+  if (S.loras.some((l) => l.enabled && consistOf(l.name))) return;
+  const l = consistLoraOf();
+  if (!l) return;
+  S.loras.push({ name: l.name, strength: 1, enabled: true, title: l.title, min: l.min, max: l.max, slider: l.slider });
+  renderLoras();
+  save();
+  toast(`遮罩只佔 ${Math.round(cov * 100)}%：已自動掛上一致性 LoRA（其他區域保持不變）；不要的話在 LoRA 卡匣取消勾選`, "ok");
+}
+
 // 換人（換頭／換身）：兩張圖＋對應的 bfs LoRA＋作者的指令，一次排好。
 // 走的是多圖參考（qwen21 有兩張參考圖時 effectiveMode() 就是 multiref，後端把兩張都餵給視覺編碼器）。
 const swapPick = { base: null, src: null };
+let swapSlot = "base";   // 正在挑哪一格（資產瀏覽用）
 
 function openSwap() {
   swapPick.base = S.init?.name ? { name: S.init.name, width: S.init.width, height: S.init.height } : null;
   swapPick.src = null;
+  F("swapAssets").hidden = true;
+  F("swapAssets").replaceChildren();
   paintSwap();
   openModal("#swapModal");
 }
@@ -1183,6 +1205,43 @@ function takeSwap(slot) {
       paintSwap();
     } catch (e) { toast("放進輸入資料夾失敗：" + e.message, "err"); }
   }, { title: slot === "base" ? "選 image1（底圖）" : "選 image2（來源）" });
+}
+
+/** 直接從硬碟選一張，放進指定槽 */
+async function takeSwapFile(slot) {
+  const f = await pickFile();
+  if (!f) return;
+  try {
+    swapPick[slot] = await uploadFile(f, "image");
+    paintSwap();
+  } catch (e) { toast("放進輸入資料夾失敗：" + e.message, "err"); }
+}
+
+/** 從資產庫挑：列圖片類資產，點一張就放進指定槽（走 /api/assets/{id}/to_input） */
+async function browseSwapAssets(slot) {
+  const box = F("swapAssets");
+  if (!box) return;
+  swapSlot = slot;
+  box.hidden = false;
+  box.replaceChildren(el("span", { class: "muted sm" }, "讀取資產庫…"));
+  let items = [];
+  try { items = await (await import("./assets.js")).list(); } catch (e) { toast("讀不到資產庫：" + e.message, "err"); }
+  const cards = [];
+  for (const it of items || []) {
+    const file = it.data?.images?.[0]?.file;
+    if (!file) continue;
+    cards.push(el("button", { type: "button", title: `${it.name}（${file}）`,
+      onclick: async () => {
+        try {
+          swapPick[swapSlot] = await api(`/api/assets/${it.id}/to_input`, { json: { file } });
+          paintSwap();
+          box.hidden = true;
+          box.replaceChildren();
+        } catch (e) { toast("放進輸入資料夾失敗：" + e.message, "err"); }
+      } },
+      el("img", { src: `/api/assets/file/${encodeURIComponent(file)}`, alt: "" }), el("span", {}, it.name)));
+  }
+  box.replaceChildren(...(cards.length ? cards : [el("span", { class: "muted sm" }, "資產庫裡沒有圖片類的資產")]));
 }
 
 /** 套用：掛 LoRA、把兩張圖排進參考圖、寫好指令、切到多圖參考的圖生圖 */
@@ -1215,6 +1274,7 @@ function paintQwen21() {
   rowD.hidden = !q;
   rowC.hidden = !q;
   note.hidden = !q;
+  for (const id of ["qwen21ActRow", "qwen21CacheRow", "qwen21SideRow"]) F(id).hidden = !q;
   if (!q) return;
   const have = (d) => (app.state?.models?.loras || []).some((x) => d.re.test(x.name));
   const cur = distillCur();
@@ -1237,8 +1297,6 @@ function paintQwen21() {
     actSel.replaceChildren(el("option", { value: "" }, acts.length ? "（選一個動作）" : "（這台沒有換頭／換身／擴圖的 LoRA）"),
       ...acts.map((a) => el("option", { value: a.id }, a.label)));
     actSel.value = "";
-    F("qwen21ActRow").hidden = !q;
-    F("qwen21CacheRow").hidden = !q;
   }
 }
 
@@ -2244,6 +2302,7 @@ export function collectParams() {
   if (fam() === "qwen21") {
     const d = distillCur();
     if (d) p.sigmas = d.sigmas;                    // 蒸餾 LoRA 的排程交給後端用 ManualSigmas 算
+    p.side_lora = F("qwen21Side").checked;        // 蒸餾 LoRA 走側支（不合併進權重）
     const cv = F("qwen21Cache").value || "off";
     if (cv !== "off") { const [device, dtype] = cv.split("|"); p.qwen_cache = { device, dtype }; }
   }
@@ -2796,7 +2855,7 @@ export function useInput(act, r) {
   app.showPage("gen");
   setMode(act);
   setInit(r, act === "img2img");
-  if (act === "inpaint") mask.open(S.init, (m) => { S.mask = m; showInit(); });
+  if (act === "inpaint") mask.open(S.init, afterMask);
 }
 
 export async function imageAction(act, rec, btn, quiet = false) {

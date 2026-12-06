@@ -408,6 +408,7 @@ impl Comfy {
         fix_loaders(self, &mut nodes).await?;
         drop_missing_optional(self, &mut nodes).await;
         downgrade_missing_stitch(self, &mut nodes).await;
+        downgrade_missing_side_lora(self, &mut nodes).await;
         crate::diagnostics::snapshot("workflow_api", &nodes);
         // 工作節點：存檔前綴加標記（兩台同秒存檔才不會撞名）、遠端先把輸入圖傳過去
         if let Some(n) = &self.node {
@@ -1091,6 +1092,30 @@ async fn drop_missing_optional(comfy: &Comfy, nodes: &mut Value) {
         if used && comfy.object_info(cls).await.is_err() {
             strip_model_passthrough(nodes, cls);
         }
+    }
+}
+
+/// 側支 LoRA 節點（extras 的 AnimaLoraSide）不在時，換回一般的合併載入器：
+/// 少了側支的乾淨度，但一定畫得出來（跟 LoraLoaderModelOnly 的欄位一一對應）
+async fn downgrade_missing_side_lora(comfy: &Comfy, nodes: &mut Value) {
+    let Some(map) = nodes.as_object() else { return };
+    let ids: Vec<String> = map
+        .iter()
+        .filter(|(_, n)| n["class_type"] == "AnimaLoraSide")
+        .map(|(id, _)| id.clone())
+        .collect();
+    if ids.is_empty() || comfy.object_info("AnimaLoraSide").await.is_ok() {
+        return;
+    }
+    let Some(map) = nodes.as_object_mut() else { return };
+    for id in ids {
+        let Some(node) = map.get_mut(&id) else { continue };
+        let i = node["inputs"].clone();
+        if i["model"].is_null() || i["lora_name"].is_null() {
+            continue;
+        }
+        node["class_type"] = json!("LoraLoaderModelOnly");
+        node["inputs"] = json!({"model": i["model"], "lora_name": i["lora_name"], "strength_model": i["strength"]});
     }
 }
 

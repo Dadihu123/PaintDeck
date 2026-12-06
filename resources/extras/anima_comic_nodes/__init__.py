@@ -10,6 +10,13 @@ import torch
 
 from .headcrop import do_crop, do_stitch, pick_mask, stitch_at
 
+try:  # 側支 LoRA（2026-12-06）：版本不對時只是這個節點不能用，其他節點照樣載得起來
+    from .loraside import AnimaLoraSide
+except Exception as _e:  # noqa: BLE001
+    AnimaLoraSide = None
+    print(f"[anima_comic_nodes] 側支 LoRA 節點載不進來（{_e!r}），只用合併載入器")
+
+
 
 class AnimaHeadCrop:
     @classmethod
@@ -101,4 +108,6 @@ class AnimaMaskStitch:
 
 
 NODE_CLASS_MAPPINGS = {"AnimaHeadCrop": AnimaHeadCrop, "AnimaHeadStitch": AnimaHeadStitch, "AnimaMaskStitch": AnimaMaskStitch}
-NODE_DISPLAY_NAME_MAPPINGS = {"AnimaHeadCrop": "Anima 裁頭（漫畫修角色）", "AnimaHeadStitch": "Anima 貼回頭（漫畫修角色）", "AnimaMaskStitch": "Anima 局部貼回（遮罩外不動＋色彩對齊）"}
+if AnimaLoraSide is not None:
+    NODE_CLASS_MAPPINGS["AnimaLoraSide"] = AnimaLoraSide
+NODE_DISPLAY_NAME_MAPPINGS = {"AnimaHeadCrop": "Anima 裁頭（漫畫修角色）", "AnimaHeadStitch": "Anima 貼回頭（漫畫修角色）", "AnimaMaskStitch": "Anima 局部貼回（遮罩外不動＋色彩對齊）", "AnimaLoraSide": "Anima 側支 LoRA（不合併進權重）"}

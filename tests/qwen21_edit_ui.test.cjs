@@ -158,3 +158,40 @@ test('擴圖：Qwen 2.1 先壓到 1MP 再補邊（params.outpaint.prep）', () =
   // 指令範本選「擴圖」要順便切到擴圖模式（不然補邊畫布不存在）
   assert.match(gen, /if \(act\.id === "outpaint" && S\.mode !== "outpaint"\) setMode\("outpaint"\);/);
 });
+
+test('側支 LoRA：Qwen 2.1 預設開、只給蒸餾 LoRA，後端走 AnimaLoraSide', () => {
+  assert.match(html, /<input type="checkbox" id="qwen21Side" checked>/);
+  assert.match(gen, /p\.side_lora = F\("qwen21Side"\)\.checked;/);
+  // 三列（指令範本／KV 快取／側支）在切離 Qwen 2.1 時要一起藏起來
+  assert.match(gen, /for \(const id of \["qwen21ActRow", "qwen21CacheRow", "qwen21SideRow"\]\) F\(id\)\.hidden = !q;/);
+  const rust = read("src-tauri/src/graphs.rs");
+  assert.match(rust, /fn is_distill_lora\(name: &str\) -> bool \{/);
+  assert.match(rust, /m = if side && is_distill_lora\(lname\) \{/);
+  assert.match(rust, /"AnimaLoraSide"/);
+  const comfy = read("src-tauri/src/comfy.rs");
+  assert.match(comfy, /async fn downgrade_missing_side_lora/);
+  assert.match(comfy, /json!\("LoraLoaderModelOnly"\)/);
+  // extras 節點：diffusers 格式走側支、其他格式與任何異常都退回合併
+  const py = read("resources/extras/anima_comic_nodes/loraside.py");
+  assert.match(py, /class AnimaLoraSide:/);
+  assert.match(py, /def merge_lora\(model, lora_name, strength\):/);
+  assert.ok(py.includes("不是 diffusers 格式，退回合併載入"));
+});
+
+test('遮罩覆蓋率：塗完回傳 coverage，小面積自動掛一致性 LoRA', () => {
+  assert.match(mask, /const coverage = filled \/ Math\.max\(1, data\.data\.length \/ 4\);/);
+  assert.match(mask, /m\.coverage = coverage;/);
+  assert.match(gen, /function afterMask\(m\) \{/);
+  assert.match(gen, /if \(cov == null \|\| cov >= 0\.3 \|\| fam\(\) !== "qwen21" \|\| F\("ipArea"\)\.value !== "masked"\) return;/);
+  assert.match(gen, /mask\.open\(S\.init, afterMask\);/);
+});
+
+test('換人向導：圖庫／檔案／資產三條來源', () => {
+  for (const id of ["swapFileBase", "swapFileSrc", "swapAssetBase", "swapAssetSrc", "swapAssets"]) {
+    assert.ok(html.includes(`id="${id}"`), `缺少 #${id}`);
+  }
+  assert.match(gen, /async function takeSwapFile\(slot\) \{/);
+  assert.match(gen, /async function browseSwapAssets\(slot\) \{/);
+  assert.ok(gen.includes("/api/assets/${it.id}/to_input"), "要走資產庫的 to_input");
+  assert.match(gen, /F\("swapAssetBase"\)\.onclick = \(\) => browseSwapAssets\("base"\);/);
+});

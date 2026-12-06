@@ -179,9 +179,11 @@ function init() {
 
 async function finish() {
   const data = ctx.getImageData(0, 0, draw.width, draw.height);
-  let any = false;
-  for (let i = 3; i < data.data.length; i += 4) if (data.data[i] > 0) { any = true; break; }  // 每個像素都看：小筆刷點一下也算
-  if (!any) return toast("還沒有塗任何區域", "err");
+  // 每個像素都看：小筆刷點一下也算；順便把遮罩佔整張圖的比例算出來（生成頁據此決定要不要自動掛一致性 LoRA）
+  let filled = 0;
+  for (let i = 3; i < data.data.length; i += 4) if (data.data[i] > 0) filled++;
+  if (!filled) return toast("還沒有塗任何區域", "err");
+  const coverage = filled / Math.max(1, data.data.length / 4);
   keep.set(img.dataset.name, data);
   const out = document.createElement("canvas"); out.width = draw.width; out.height = draw.height;
   const c = out.getContext("2d");
@@ -191,6 +193,7 @@ async function finish() {
   const blob = await new Promise((r) => out.toBlob(r, "image/png"));
   try {
     const m = await uploadFile(new File([blob], "mask.png", { type: "image/png" }), "mask");
+    m.coverage = coverage;   // 0～1：遮罩佔整張圖的比例（給生成頁判斷要不要自動掛一致性 LoRA）
     closeModal("#maskModal");
     onDone && onDone(m);
   } catch (e) {

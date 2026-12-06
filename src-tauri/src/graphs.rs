@@ -646,6 +646,18 @@ fn is_speed_lora(l: &Value) -> bool {
         .any(|k| n.contains(k))
 }
 
+/// 蒸餾／加速類 LoRA（側支掛法的適用對象）：步數蒸餾、DMD、turbo、viggle。
+/// 跟 `is_speed_lora` 分開：那個只管「排最後」，這個決定要不要走 AnimaLoraSide（不合併進權重）
+fn is_distill_lora(name: &str) -> bool {
+    let n = name.to_lowercase();
+    [
+        "4step", "5step", "6step", "8step", "12step", "16step", "8-steps", "speed_dmd", "dmd", "lightning", "spectrum",
+        "viggle", "turbo",
+    ]
+    .iter()
+    .any(|k| n.contains(k))
+}
+
 fn model_chain(g: &mut Graph, p: &Value, lll: Vec<Lllite>) -> Ref {
     let model_name = s(p.get("model"), "");
     if g.sdxl() {
@@ -684,14 +696,22 @@ fn model_chain(g: &mut Graph, p: &Value, lll: Vec<Lllite>) -> Ref {
         // 放最後才是在「已經調好的模型」上面套；使用者之前跑得好、速度也對的那張圖（16step 掛在最後）就是這個順序。
         // 其他 LoRA（風格、滑桿、漫改真人、通用編輯）照介面給的順序，不動。
         let (slow, speed): (Vec<&Value>, Vec<&Value>) = ls.iter().partition(|l| !is_speed_lora(l));
+        // 側支掛法（2026-12-06）：蒸餾 LoRA 在 int8 權重上合併會加噪（參考工作流作者的實測），
+        // params.side_lora 開著時改走自家節點 AnimaLoraSide（y = Wx + BAx，不合併）；只給蒸餾類用
+        let side = truthy(p.get("side_lora")) && g.family == "qwen21";
         for l in slow.into_iter().chain(speed) {
             let enabled = l.get("enabled").map(|v| truthy(Some(v))).unwrap_or(true);
             let st = f(l.get("strength"), 1.0);
+            let lname = s(l.get("name"), "");
             if enabled && st != 0.0 {
-                m = g.add(
-                    "LoraLoaderModelOnly",
-                    json!({"model": m, "lora_name": l.get("name"), "strength_model": st}),
-                );
+                m = if side && is_distill_lora(lname) {
+                    g.add("AnimaLoraSide", json!({"model": m, "lora_name": lname, "strength": st}))
+                } else {
+                    g.add(
+                        "LoraLoaderModelOnly",
+                        json!({"model": m, "lora_name": l.get("name"), "strength_model": st}),
+                    )
+                };
             }
         }
     }
@@ -2366,6 +2386,35 @@ mod tests {
             (sw + 640, sh + 128),
             "輸出尺寸＝壓過的圖＋補邊"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 側支 LoRA（2026-12-06）：params.side_lora 開著時蒸餾 LoRA 走 AnimaLoraSide、風格 LoRA 照舊合併
+    #[test]
+    fn qwen21_side_lora() {
+        let dir = play_dir("qwen21_side", 512, 512, &[]);
+        let base = json!({"mode": "txt2img", "family": "qwen21", "model": "qwen_image_2.1_int8_convrot.safetensors",
+                          "prompt": "a cat", "negative": "", "seed": 1, "width": 1024, "height": 1024,
+                          "steps": 6, "cfg": 1, "sampler": "euler", "scheduler": "simple",
+                          "loras": [
+                              {"name": "qwen21/Qwen-Image-2.1-viggle-turbo-v0.3-6step-lora-r128.safetensors", "enabled": true, "strength": 1},
+                              {"name": "qwen21/nicegirls_v2_qwen21.safetensors", "enabled": true, "strength": 0.8}
+                          ]});
+        // 沒帶 side_lora：兩顆都合併（golden 與舊行為不變）
+        let (n, _) = build(&base, &dir, 0).unwrap();
+        assert!(by_class(&n, "AnimaLoraSide").is_empty());
+        assert_eq!(by_class(&n, "LoraLoaderModelOnly").len(), 2);
+        // 開側支：蒸餾那顆走側支，風格那顆照舊合併
+        let mut p = base.clone();
+        p["side_lora"] = json!(true);
+        let (n, _) = build(&p, &dir, 0).unwrap();
+        let side = by_class(&n, "AnimaLoraSide");
+        assert_eq!(side.len(), 1, "只有蒸餾 LoRA 走側支");
+        assert!(side[0]["inputs"]["lora_name"].as_str().unwrap().contains("viggle"));
+        assert_eq!(side[0]["inputs"]["strength"], json!(1.0));
+        let merge = by_class(&n, "LoraLoaderModelOnly");
+        assert_eq!(merge.len(), 1);
+        assert!(merge[0]["inputs"]["lora_name"].as_str().unwrap().contains("nicegirls"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

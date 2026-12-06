@@ -107,7 +107,8 @@
            蒸餾 LoRA 有自己的步數（4／5／6／8 步、CFG 1）；一致性 LoRA 讓沒被指令改到的地方一個像素都不動。 -->
       <div class="row gap wrap" id="qwen21DistillRow" hidden><span class="sub inline">蒸餾 LoRA</span><select id="qwen21Distill" aria-label="Qwen 2.1 蒸餾 LoRA"></select><span class="muted sm" id="qwen21DistillInfo"></span><span class="muted sm">4／5／6／8 步：選了自動掛對應 LoRA，步數與 CFG 跟著改</span></div>
       <label class="check" id="qwen21ConsistRow" hidden title="一致性 LoRA（consistency／无位移）：改圖時只動提示詞講到的地方，其他像素保持原樣。做換衣服、換配件、局部修補時開著，整張圖會穩很多"><input type="checkbox" id="qwen21Consist"> 保持原圖不變（一致性 LoRA）</label>
-      <div class="muted sm" id="qwen21Note" hidden></div>
+      <label class="check" id="qwen21SideRow" hidden title="蒸餾／加速 LoRA（4／5／6／8 步、viggle、turbo）改用「側支」掛法：forward 時才加上去、不合併進權重。參考工作流作者實測：合併時 bf16 只剩約 70% 的更新量、int8 會多出約 4 倍的雜訊。畫質不對勁就取消勾選回合併"><input type="checkbox" id="qwen21Side" checked> 蒸餾 LoRA 走側支（不合併進權重）</label>
+<div class="muted sm" id="qwen21Note" hidden></div>
       <!-- 照參考工作流 Note 的 LoRA×觸發詞對照表：選一個動作＝掛對應 LoRA＋把作者的觸發詞寫進提示詞 -->
       <div class="row gap wrap" id="qwen21ActRow" hidden><span class="sub inline">指令範本</span><select id="qwen21Act" aria-label="Qwen 2.1 指令範本"></select><button class="akey sm" id="qwen21ActGo" type="button">套用</button><button class="akey sm" id="qwen21Swap" type="button" title="換頭／換身向導：從圖庫挑 image1 底圖和 image2 來源，自動掛 bfs LoRA、排好參考圖、寫好指令">換人…</button><span class="muted sm" id="qwen21ActInfo"></span></div>
       <div class="row gap wrap" id="qwen21CacheRow" hidden><span class="sub inline">KV 快取</span><select id="qwen21Cache" aria-label="Qwen 2.1 KV 快取"><option value="off">不用</option><option value="auto|default" selected>自動（無損）</option><option value="auto|int8">自動＋int8（省一半記憶體）</option><option value="cpu|int8">CPU＋int8（最省）</option></select><span class="muted sm">改圖時把前綴留在快取裡（comfy-core 0.36 起才有；舊版 ComfyUI 會自動跳過）</span></div>
@@ -2102,9 +2103,12 @@
     <div class="row between"><b>換人（Qwen 2.1）</b><button class="minikey red" data-close data-ic="power" type="button" aria-label="關閉"></button></div>
     <div class="muted sm">image1＝底圖（場景、光線、姿勢照它），image2＝來源（換上它的頭或身體）。兩張都會排進參考圖，順序不能顛倒；按「套用」會掛上對應的 bfs LoRA 並寫好指令。</div>
     <div class="swap-grid">
-      <div class="swap-slot"><span class="sub">image1 底圖</span><img id="swapBaseImg" alt="" hidden><span class="muted sm" id="swapBaseName">還沒選</span><button class="akey sm" id="swapPickBase" type="button">從圖庫選</button></div>
-      <div class="swap-slot"><span class="sub">image2 來源</span><img id="swapSrcImg" alt="" hidden><span class="muted sm" id="swapSrcName">還沒選</span><button class="akey sm" id="swapPickSrc" type="button">從圖庫選</button></div>
+      <div class="swap-slot"><span class="sub">image1 底圖</span><img id="swapBaseImg" alt="" hidden><span class="muted sm" id="swapBaseName">還沒選</span>
+        <div class="row gap wrap"><button class="akey sm" id="swapPickBase" type="button">圖庫</button><button class="akey sm" id="swapFileBase" type="button">檔案</button><button class="akey sm" id="swapAssetBase" type="button">資產</button></div></div>
+      <div class="swap-slot"><span class="sub">image2 來源</span><img id="swapSrcImg" alt="" hidden><span class="muted sm" id="swapSrcName">還沒選</span>
+        <div class="row gap wrap"><button class="akey sm" id="swapPickSrc" type="button">圖庫</button><button class="akey sm" id="swapFileSrc" type="button">檔案</button><button class="akey sm" id="swapAssetSrc" type="button">資產</button></div></div>
     </div>
+    <div id="swapAssets" class="swap-assets" hidden></div>
     <div class="row gap wrap"><span class="sub">換什麼</span><select id="swapKind" aria-label="換什麼"><option value="head">換頭（保留底圖的眼神、頭部角度、微表情）</option><option value="body">換身（保留底圖的姿勢、手腳位置）</option></select></div>
     <div class="row gap wrap"><span class="grow"></span><button class="akey" data-close type="button">取消</button><button class="akey go" id="swapGo" type="button">套用（掛 LoRA＋排好兩張圖＋寫好指令）</button></div>
   </div>
