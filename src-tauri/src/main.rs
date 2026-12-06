@@ -226,6 +226,8 @@ fn main() {
                 p.stop();
             }
             stop_extras(app);
+            // Tela 引擎是這個程式起的：關程式就一起收掉，不要留一個占著 14 GB 顯卡的孤兒
+            anima_app::tela::stop();
         }
     });
 }

@@ -49,7 +49,9 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    if let Err(e) = anima_app::server::serve_on(r, listener).await {
+    let r = anima_app::server::serve_on(r, listener).await;
+    anima_app::tela::stop(); // Tela 引擎是這個程式起的：伺服器停就一起收掉
+    if let Err(e) = r {
         eprintln!("伺服器停止：{e}");
         std::process::exit(1);
     }
