@@ -876,6 +876,17 @@ function openAt(anchor, replaceAt) {
 }
 
 // ---------------------------------------------------------------- 長度與畫面
+/** 出片檔速：⚡快速＝3 秒／標準／4 步／開加速（RTX 3090 實測約 3 分鐘）；◆高畫質＝5 秒／高／8 步。 */
+function applyPreset(kind) {
+  const fast = kind !== "hq";
+  setSecs(fast ? 3 : 5);
+  F("h3Quality").value = fast ? "std" : "high";
+  F("h3Steps").value = fast ? "4" : "8";
+  F("h3Speedup").checked = true;
+  const sel = F("h3Preset");
+  if (sel) sel.value = fast ? "fast" : "hq";
+  try { paintSize(); } catch (e) { /* 版面還沒好就算了 */ }
+}
 function paintSize() {
   if (!board) return;
   // 跟 h3.rs 一樣：首幀 → 第一張釘圖 → 接續／原片／骨架影片 → 比例選項
@@ -1387,9 +1398,10 @@ async function placeAsset(it, p, toInput) {
 export function init() {
   // H3 影片台：中文外觀接在點子後面，圖和音檔放進素材板
   drawer.mount(F("h3Assets"), { family: () => "h3", insert: drawer.appendTo(F("h3Idea")), images: { place: placeAsset } });
-  F("h3Quality").value = "std";  // 瀏覽器重新整理會還原上次的選擇：預設一律標準
-  setSecs(5);
   start(STARTS[0]);
+  // 出片檔速：預設走快速檔（3 秒／標準／4 步／開加速），要畫質就選下拉的「高畫質」
+  F("h3Preset").onchange = () => applyPreset(F("h3Preset").value);
+  applyPreset("fast");
   F("h3Tpl").onchange = () => {
     const t = info?.templates.find((x) => x.id === F("h3Tpl").value);
     if (t) startTpl(t);
