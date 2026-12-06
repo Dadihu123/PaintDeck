@@ -1111,7 +1111,8 @@ async fn downgrade_missing_side_lora(comfy: &Comfy, nodes: &mut Value) {
     for id in ids {
         let Some(node) = map.get_mut(&id) else { continue };
         let i = node["inputs"].clone();
-        if i["model"].is_null() || i["lora_name"].is_null() {
+        // 三欄都要在才換：少一欄會組出 null，ComfyUI 驗證失敗反而更難查
+        if i["model"].is_null() || i["lora_name"].is_null() || i["strength"].is_null() {
             continue;
         }
         node["class_type"] = json!("LoraLoaderModelOnly");
