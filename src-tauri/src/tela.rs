@@ -147,7 +147,7 @@ pub fn frames(seconds: f64) -> i64 {
 
 /// 畫質 → 對齊 32 的寬高（跟 h3.rs 的 quality_pixels 同一個換算：1024×1024＝1MP）
 pub fn canvas(aspect: &str, quality: &str) -> (i64, i64) {
-    let mp = match quality {
+    let mp: f64 = match quality {
         "fast" => 0.4,
         "high" => 0.98,
         _ => 0.6,

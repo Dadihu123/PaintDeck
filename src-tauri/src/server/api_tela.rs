@@ -96,7 +96,7 @@ pub async fn render(State(app): State<Shared>, Body(b): Body) -> ApiResult {
         "frames": frame_count,
     });
     let id = tela::new_job(&params, width, height, frame_count, steps);
-    app.db.add_job(&id, &params, &info).map_err(|e| e.to_string())?;
+    app.db.add_job(&id, &params, &info).map_err(|e| bad(e.to_string()))?;
     let worker = app.clone();
     let job_id = id.clone();
     tokio::spawn(async move { run_job(worker, job_id).await });
@@ -181,7 +181,7 @@ pub async fn save(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     let image_id = app
         .db
         .add_image(&name, sub, "output", &info, &params, Some(&id))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| bad(e.to_string()))?;
     tela::mark_saved(&id, image_id);
     let image = app
         .db
