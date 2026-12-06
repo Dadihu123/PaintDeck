@@ -1186,3 +1186,76 @@ fn urlenc(s: &str) -> String {
         .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
         .collect()
 }
+
+// ---------------------------------------------------------------- 主模型的備忘（2026-12-06 模型頁）
+
+#[tokio::test]
+async fn model_meta_round_trip_keeps_other_fields() {
+    let base = station("model_meta").await;
+    let (code, v) = get_json(&base, "/api/models/meta").await;
+    assert_eq!(code, 200);
+    assert_eq!(v["items"], json!({}), "一開始是空的");
+
+    // 寫一筆：重複／空白標籤丟掉、不認得的鍵丟掉
+    let (code, m) = post(
+        &base,
+        "/api/models/meta",
+        json!({
+            "name": "Little/0+safemeti_1.0.safetensors",
+            "title": "半寫實 SD1.5",
+            "user_note": "8 步、CFG 1.5，超過 0.8 會糊",
+            "tags": ["寫實", "寫實", "  ", "人像"],
+            "fav": true,
+            "preview": "gal:823",
+            "偷偷加的鍵": 1
+        }),
+    )
+    .await;
+    assert_eq!(code, 200, "{m}");
+    assert_eq!(m["title"], "半寫實 SD1.5");
+    assert_eq!(m["tags"], json!(["寫實", "人像"]), "重複與空白的標籤不存");
+    assert!(m.get("偷偷加的鍵").is_none(), "白名單以外的鍵不寫進資料表");
+
+    // 再讀一次：東西都還在
+    let (_, v) = get_json(&base, "/api/models/meta").await;
+    assert_eq!(v["items"]["Little/0+safemeti_1.0.safetensors"]["fav"], json!(true));
+    assert_eq!(v["items"]["Little/0+safemeti_1.0.safetensors"]["preview"], json!("gal:823"));
+
+    // 只改一個欄位：其他欄位不能被洗掉（前端每次只送改到的那一欄）
+    let (code, m) = post(
+        &base,
+        "/api/models/meta",
+        json!({"name": "Little/0+safemeti_1.0.safetensors", "fav": false}),
+    )
+    .await;
+    assert_eq!(code, 200);
+    assert_eq!(m["fav"], json!(false));
+    assert_eq!(m["title"], "半寫實 SD1.5");
+    assert_eq!(m["tags"], json!(["寫實", "人像"]));
+}
+
+#[tokio::test]
+async fn model_meta_rejects_bad_input() {
+    let base = station("model_meta_bad").await;
+    let (code, v) = post(&base, "/api/models/meta", json!({"title": "沒有檔名"})).await;
+    assert_eq!(code, 400, "{v}");
+
+    // 伴生圖只收 img:<檔名> 和 gal:<編號>：網址、跳層、非數字編號都擋
+    for bad in ["http://example.com/a.png", "img:../secret.png", "img:sub/a.png", "gal:abc", "data:image/png;base64,AAA"] {
+        let (code, v) = post(&base, "/api/models/meta", json!({"name": "a.safetensors", "preview": bad})).await;
+        assert_eq!(code, 400, "{bad} 應該被擋：{v}");
+    }
+
+    let (code, v) = post(&base, "/api/models/meta", json!({"name": "a.safetensors", "tags": "不是陣列"})).await;
+    assert_eq!(code, 400, "{v}");
+    let (code, v) = post(&base, "/api/models/meta", json!({"name": "a.safetensors", "fav": "yes"})).await;
+    assert_eq!(code, 400, "{v}");
+    let (code, v) = post(&base, "/api/models/meta", json!({"name": "a.safetensors", "title": "長".repeat(121)})).await;
+    assert_eq!(code, 400, "{v}");
+
+    // 合法的伴生圖寫得進去（img:aw_xxx.png、gal:1）
+    for okv in ["img:aw_image_1.png", "gal:1", ""] {
+        let (code, v) = post(&base, "/api/models/meta", json!({"name": "a.safetensors", "preview": okv})).await;
+        assert_eq!(code, 200, "{okv} 應該可以：{v}");
+    }
+}

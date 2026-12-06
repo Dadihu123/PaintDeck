@@ -2,6 +2,7 @@
 //!
 //! 匯出檔（"app": "anima_ui"）的鍵：
 //! - 一直都有的：settings、presets、prompt_lib、lora_meta
+//! - 2026-12-06 加的：model_meta（主模型的顯示名稱、備註、標籤、伴生圖；舊版程式會直接忽略）
 //! - 這一版加的：bundle（格式版本，2）、
 //!   image_workflows［{id, set}］＝data\image_workflows\*.json、
 //!   video_workflows［{id, workflow}］＝data\video_workflows\*.json、

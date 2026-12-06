@@ -73,6 +73,7 @@
         </div>
         <div class="sn-group">
           <div class="sn-lbl">模型</div>
+          <button class="pkey" data-page="models" data-ic="chip" type="button" title="模型（主模型／UNet：伴生圖、備註、標籤）" aria-label="模型"><span class="n">14</span><span class="led"></span><span class="sn-name">模型</span></button>
           <button class="pkey" data-page="loras" data-ic="cart" type="button" title="LoRA (Alt+6)" aria-label="LoRA"><span class="n">06</span><span class="led"></span><span class="sn-name">LoRA</span></button>
           <button class="pkey" data-page="civitai" data-ic="dish" type="button" title="下載中心（Alt＋7）" aria-label="下載中心"><span class="n">07</span><span class="led"></span><span class="sn-name">下載中心</span></button>
           <button class="pkey" data-page="train" data-ic="punch" type="button" title="訓練" aria-label="訓練"><span class="n">11</span><span class="led"></span><span class="sn-name">訓練</span></button>
@@ -780,11 +781,32 @@
     <span class="vfd g" id="loraTotal"></span>
     <span class="grow"></span>
     <button class="akey sm" id="loraView" type="button" title="改成一行一個的列表">☰ 列表</button>
+    <button class="akey sm" id="loraTidyNames" type="button" title="同一個 C 站連結下載了好幾個檔案時，標題都一樣。按一下把名稱改成「模型名 · 版本」，只改顯示名稱、不動檔案">依版本整理名稱</button>
     <button class="akey sm" id="loraLearn" type="button" data-ic="chip">讓助手認識 LoRA</button>
     <button class="akey sm" id="loraRefresh" type="button" data-ic="loop">重新整理清單</button>
     <details class="info-tip"><summary aria-label="說明" title="說明">ⓘ</summary><div class="info-pop lora-library-note">用途會依「讓助手認識 LoRA」的結果、Civitai 標籤與檔名自動分類；卡片可自行改分類與標籤。搜尋框也能找所有標籤；大量清單會分批顯示。</div></details>
   </div>
   <div class="lib-scroll"><div class="cards" id="loraGrid"></div><div class="center"><button class="akey" id="loraMore" type="button" hidden>載入更多</button></div></div>
+  </section>
+</main>
+
+<!-- ======================= 模型（主模型／UNet／DiT，ckpts.js） ======================= -->
+<!-- 為什麼要有這一頁：LoRA 頁能看預覽圖、寫備註、分類、收藏，主模型卻只有生成頁一個下拉選單，
+     完全看不出風格偏向，也沒地方記「這顆幾步、會不會糊」。這裡把主模型當 LoRA 一樣管：
+     伴生圖、我的備註、標籤、收藏、改名、預設參數、加到生成。 -->
+<main id="page-models" class="page">
+  <section class="panel lib screws">
+  <div class="toolbar">
+    <div class="scr search-scr"><span data-ic="search" class="sic"></span><input type="search" id="ckQ" placeholder="搜尋模型（名稱、標籤、備註都找）…" aria-label="搜尋模型"></div>
+    <select id="ckFamily" aria-label="模型家族"><option value="">全部家族</option></select>
+    <select id="ckKind" aria-label="種類"><option value="">全部種類</option></select>
+    <label class="check inline"><input type="checkbox" id="ckFav"> 只看收藏</label>
+    <span class="vfd g" id="ckTotal"></span>
+    <span class="grow"></span>
+    <button class="akey sm" id="ckRefresh" type="button" data-ic="loop">重新整理清單</button>
+    <details class="info-tip"><summary aria-label="說明" title="說明">ⓘ</summary><div class="info-pop lora-library-note">這裡管的是硬碟上已經有的主模型（UNet／DiT／Checkpoint）：伴生圖、我的備註、標籤、收藏都只存在你自己的機器上，不會影響生成。只有生成頁模型選單裡有的（家族是內建流程認得的）才能按「加到生成」。</div></details>
+  </div>
+  <div class="lib-scroll"><div class="cards" id="ckGrid"></div></div>
   </section>
 </main>
 
@@ -2027,6 +2049,15 @@
     <div class="row between"><b id="lvTitle"></b><button class="minikey red" data-close data-ic="power" type="button" aria-label="關閉"></button></div>
     <div class="lbview-img"><img id="lvImg" alt=""></div>
     <div class="muted sm" id="lvMeta"></div>
+  </div>
+</div>
+
+<!-- 模型頁的大圖（伴生圖點一下放大；卡片滑過也有浮層，這裡是給鍵盤／想看清楚的人） -->
+<div class="modal" id="ckBig" hidden>
+  <div class="lbview">
+    <div class="row between"><b id="ckBigTitle"></b><button class="minikey red" data-close data-ic="power" type="button" aria-label="關閉"></button></div>
+    <div class="lbview-img"><img id="ckBigImg" alt=""></div>
+    <div class="muted sm" id="ckBigMeta"></div>
   </div>
 </div>
 

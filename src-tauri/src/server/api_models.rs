@@ -8,6 +8,8 @@
 //!   GET  /api/models/inventory             每一類有哪些模型檔＋安裝精靈清單還缺哪些
 //!   POST /api/models/delete {root, name}  永久刪除模型總覽中的檔案
 //!   POST /api/models/defaults {model, params|null}  這個模型自己的預設參數（切模型時套用；null＝清除）
+//!   GET  /api/models/meta                  主模型的備忘（顯示名稱、我的備註、標籤、分類、收藏、伴生圖）
+//!   POST /api/models/meta {name, ...欄位}   同上，合併寫回
 //!   POST /api/models/classify {path}       猜一個檔是哪一類
 //!   PUT  /api/models/upload?name=&kind=    檔案本體當請求內容（拖進設定頁的檔），先寫進 models\_incoming 再歸位
 //!   POST /api/models/import {path, kind}   從電腦裡的路徑複製進來
@@ -235,6 +237,89 @@ pub async fn inventory(State(app): State<Shared>) -> ApiResult {
     ok(v)
 }
 
+// ---------------------------------------------------------------- 主模型的備忘（2026-12-06，模型頁）
+// LoRA 一直有地方寫名稱、備註、標籤、預覽圖；主模型（UNet／DiT／Checkpoint）卻只有生成頁一個下拉選單，
+// 看不出風格偏向，也沒地方記「這顆幾步、會不會糊」。這裡給主模型一套跟 LoRA 一樣的備忘。
+//
+//   GET  /api/models/meta                  → {items: {檔名: {...}}}（模型頁開頁一次讀完，幾十顆也只有一個請求）
+//   POST /api/models/meta {name, ...欄位}  → 合併後的 meta（欄位走白名單，不認得的鍵丟掉）
+//
+// 檔名用「模型總覽」的寫法（子資料夾用 / 分隔，例如 "Little/xxx.safetensors"），跟 /api/models/inventory 對得上。
+// 不放進 /api/state：那支每次重讀都要跑，模型頁只是其中一頁，沒必要讓所有頁面陪著讀幾十筆備忘。
+
+/// 備忘的欄位白名單：欄位名 → 文字上限。
+/// preview 只收兩種來源（自己上傳的圖、圖庫某一張），tags 最多 40 個，fav 是 true／false。
+fn model_meta_fields(body: &Value) -> Result<Map<String, Value>, ApiError> {
+    let mut out = Map::new();
+    for (key, max) in [("title", 120_usize), ("user_note", 4000), ("category", 24)] {
+        let Some(v) = body.get(key) else { continue };
+        let s = v.as_str().ok_or_else(|| bad(format!("{key} 要是文字")))?;
+        if s.chars().count() > max {
+            return Err(bad(format!("{key} 太長了（上限 {max} 字）")));
+        }
+        out.insert(key.into(), json!(s));
+    }
+    if let Some(v) = body.get("tags") {
+        let arr = v.as_array().ok_or_else(|| bad("tags 要是陣列"))?;
+        let mut tags: Vec<String> = Vec::new();
+        for t in arr {
+            let s = t.as_str().ok_or_else(|| bad("tags 只能放文字"))?.trim();
+            if s.is_empty() || s.chars().count() > 40 || tags.iter().any(|x| x.as_str() == s) {
+                continue;
+            }
+            tags.push(s.to_string());
+            if tags.len() >= 40 {
+                break;
+            }
+        }
+        out.insert("tags".into(), json!(tags));
+    }
+    if let Some(v) = body.get("fav") {
+        let b = v.as_bool().ok_or_else(|| bad("fav 要是 true／false"))?;
+        out.insert("fav".into(), json!(b));
+    }
+    if let Some(v) = body.get("preview") {
+        let s = v.as_str().ok_or_else(|| bad("preview 要是文字"))?;
+        // img:<檔名>＝自己上傳（存在 ComfyUI\input）；gal:<編號>＝圖庫某一張。
+        // 只收這兩種形狀，網址、跳層路徑、別人的檔名一律擋掉，免得卡片去載不該載的東西
+        let plain = |rest: &str| !rest.is_empty() && rest.chars().count() <= 160 && !rest.contains(['/', '\\', ':', '\0']);
+        if !s.is_empty() {
+            let good = match s.split_once(':') {
+                Some(("img", rest)) => plain(rest),
+                Some(("gal", rest)) => !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()),
+                _ => false,
+            };
+            if !good {
+                return Err(bad("preview 只收 img:<檔名> 或 gal:<圖庫編號>"));
+            }
+        }
+        out.insert("preview".into(), json!(s));
+    }
+    Ok(out)
+}
+
+pub async fn meta_all(State(app): State<Shared>) -> ApiResult {
+    ok(json!({"items": app.db.model_meta()?}))
+}
+
+pub async fn meta_set(State(app): State<Shared>, Body(body): Body) -> ApiResult {
+    let name = body["name"].as_str().unwrap_or("").trim().to_string();
+    if name.is_empty() || name.chars().count() > 400 {
+        return Err(bad("請提供模型檔名"));
+    }
+    let mut meta = app
+        .db
+        .model_meta()?
+        .get(&name)
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    meta.extend(model_meta_fields(&body)?);
+    let meta = Value::Object(meta);
+    app.db.set_model_meta(&name, &meta)?;
+    ok(meta)
+}
+
 /// POST /api/models/defaults {model, params|null}：把「這個模型自己的預設參數」存進設定（params 給 null＝清除）。
 /// 切模型時前端先看這份；沒有的模型照家族預設。只收白名單欄位，壞值直接擋掉，不讓它寫進設定檔。
 pub async fn defaults_set(State(app): State<Shared>, Body(body): Body) -> ApiResult {
@@ -330,8 +415,11 @@ pub async fn delete(State(app): State<Shared>, Body(body): Body) -> ApiResult {
         return Err(bad("請提供模型總覽中的資料夾與檔名"));
     };
     let (root, name, comfyui) = (root.to_owned(), name.to_owned(), app.paths.comfy_root.clone());
+    let meta_key = name.clone();
     let _g = DIRS_LOCK.lock().await;
     blocking(move || delete_model(&comfyui, &root, &name)).await?;
+    // 檔案刪掉了，它的備忘（顯示名稱、備註、伴生圖）也一起清掉，不然清單裡留一筆永遠對不到檔案的孤兒
+    app.db.drop_model_meta(&meta_key)?;
     ok(json!({"ok": true}))
 }
 

@@ -62,6 +62,7 @@ export function init() {
   $("#lpQ").oninput = debounce(() => { pickShown = 0; renderPicker(); }, 150);
   $("#loraRefresh").onclick = async () => { await app.refreshState(); toast("已重新整理", "ok"); };
   $("#loraView").onclick = () => { view.page = view.page === "list" ? "grid" : "list"; store.set("lora_view", view.page); renderPage(true); };
+  $("#loraTidyNames").onclick = () => tidyTitleNames();
   $("#lpAdd").onclick = () => {
     const trig = !pickOpts.noTrig && $("#lpTrig").checked, cb = pickCb;
     const chosen = list.filter((x) => pickSel.has(x.name));
@@ -84,6 +85,7 @@ function syncViewBtn(btn, mode, box) {
 
 export function onState(st) {
   list = (st.models?.loras || []).slice().sort((a, b) => (b.fav ? 1 : 0) - (a.fav ? 1 : 0) || (a.title || a.name).localeCompare(b.title || b.name));
+  siblings = siblingCount();          // 先算好「同連結有幾個檔案」，卡片才會知道要不要補版本小標
   if (app.page === "loras") { fillFilters(); renderPage(true); }
   if ($("#loraPicker")?.hidden === false) { pickShown = 0; renderPicker(); }
 }
@@ -91,6 +93,33 @@ export function onState(st) {
 export function showPage() { fillFilters(); renderPage(true); }
 
 const title = (l) => l.title || l.name.replace(/\.safetensors$/, "");
+
+/** 同一個 C 站連結（同一個 modelId）在本地有幾個檔案
+ *  只有 >1 的時候才會「全都同名、分不出誰是誰」，版本小標和整理名稱都只針對這種情況做，
+ *  單一版本的模型不補版本、不動名字（不然整排卡片會多一堆沒用的版本字）。 */
+function siblingCount() {
+  const n = new Map();
+  for (const l of list) {
+    const id = l.source?.modelId ?? l.modelId;
+    if (id) n.set(String(id), (n.get(String(id)) || 0) + 1);
+  }
+  return n;
+}
+let siblings = new Map();
+/** 這個 LoRA 有沒有「同連結的兄弟檔」（有才需要版本小標） */
+const hasSiblings = (l) => {
+  const id = l.source?.modelId ?? l.modelId;
+  return !!id && (siblings.get(String(id)) || 0) > 1;
+};
+
+function versionBadge(l) {
+  const v = String(l.version || "").trim();
+  if (!v) return null;
+  if (!hasSiblings(l)) return null;          // 只有這一個版本：不需要小標
+  const t = String(l.title || "");
+  if (t && t.toLowerCase().includes(v.toLowerCase())) return null;
+  return el("span", { class: "badge ver", title: `同一個 C 站連結裡有 ${siblings.get(String(l.source?.modelId ?? l.modelId))} 個檔案，這是「${v}」那一版` }, v);
+}
 
 /** 卡匣上要顯示的名字：有自訂名稱用名稱，檔名不一樣才另外列出來（固定舞台 A 案：長名字換行、不切掉） */
 export function loraNames(t, file) {
@@ -301,6 +330,7 @@ function row(l) {
       el("button", { class: "btn sm primary", onclick: add }, "加到生成"),
       el("button", { class: "btn sm", onclick: () => openPreview(l) }, "換預覽圖"),
       el("button", { class: "btn sm", onclick: () => editTriggers(l) }, "改觸發詞"),
+      iconBtn("pencil", "改顯示名稱", "改名（清空回到檔名）", () => editTitle(l)),
       iconBtn("folder", `分類：${categoryLabel(categoryOf(l))}`, "換分類或新增分類", () => editCategory(l)),
       iconBtn("tags", "編輯標籤", "標籤", () => editTags(l)),
       iconBtn("tip", "改用途（助手挑 LoRA 看的一句話）", "改用途", () => editAgentDesc(l)),
@@ -346,6 +376,7 @@ function card(l) {
     el("div", { class: "bd" },
       el("div", { class: "t" }, titleSpan(l),
         modelLabel(l) ? el("span", { class: "badge fam" }, modelLabel(l)) : null,
+        versionBadge(l),
         l.source ? el("span", { class: "badge lora-src", title: `已綁定 ${srcName(l)} 模型頁` }, srcName(l)) : null),
       tipLine(el("div", { class: "st" }, l.name), l.name),
       el("div", { class: "lora-card-meta" },
@@ -361,6 +392,7 @@ function card(l) {
       el("div", { class: "ft" },
         el("button", { class: "btn sm primary", onclick: () => { import("./gen.js").then((g) => { g.addLora(l, true); app.showPage("gen"); toast(`已加入「${title(l)}」`, "ok"); }); } }, "加到生成"),
         el("button", { class: "btn sm", onclick: () => editTriggers(l) }, "改觸發詞"),
+        el("button", { class: "btn sm", title: "改顯示名稱：同一個 C 站連結下載好幾個檔案（不同衣服、不同版本）時，名稱都一樣看不出差別；這裡可以自己取，清空就回到檔名", onclick: () => editTitle(l) }, "改名"),
         el("button", { class: "btn sm", title: "選一張圖、貼上或拖進來，當這個 LoRA 的預覽圖", onclick: () => openPreview(l) }, "換預覽圖"),
         el("button", { class: "btn sm", title: "選分類或新增分類", onclick: () => editCategory(l) }, "分類"),
         el("button", { class: "btn sm", title: "編輯標籤（可用標籤池快速加回來）", onclick: () => editTags(l) }, "標籤"),
@@ -510,6 +542,69 @@ function editTriggers(l) {
     rows: 6,
     onSave: (v) => setMeta(l, { triggers: cleanTags(v.split(/[,，\n]/)) }, true),
   });
+}
+
+/** 改顯示名稱（2026-12-06）：C 站一個連結裡放好幾個檔案（不同衣服、不同底模）時，
+ *  下載下來標題全是同一個模型名，卡片看起來一模一樣。這裡改成自己想要的名字。
+ *  只改「顯示名稱」欄位，檔名不動（檔名是 ComfyUI 載入用的，改了會抓不到）。清空＝回到檔名。 */
+function editTitle(l) {
+  const bare = l.name.replace(/\.safetensors$/, "");
+  openTextEditor({
+    title: `改顯示名稱：${title(l)}`,
+    hint: `只改卡片／卡匣上看到的名字，檔案不會動（檔案還是 ${l.name}，ComfyUI 照樣載得到）。\n清空＝回到檔名「${bare}」。\n同一個連結下載了好幾個檔案時，建議寫成「模型名 · 版本或服裝」。`,
+    value: l.title || "",
+    rows: 3,
+    saveLabel: "改名字",
+    onSave: async (v) => {
+      const t = v.trim();
+      await setMeta(l, { title: t }, true);
+      toast(t ? `已改名為「${t}」` : `已改回檔名「${bare}」`, "ok");
+    },
+  });
+}
+
+/** 依版本整理名稱（2026-12-06）
+ *  只處理「同一個 C 站連結下有兩個以上本地檔案」的情況 —— 那才會全部同名、看不出差別。
+ *  條件很保守，避免把你手寫的中文標題改掉：
+ *    1. 這個 modelId 在本地有 >1 個檔案
+ *    2. 這個檔案有版本名
+ *    3. 目前的顯示名稱裡沒有版本名
+ *    4. 目前的名稱「等於檔案原名」或「跟兄弟檔撞名」（自己取過獨特名字的不動）
+ *  改法是「名稱 · 版本」。 */
+function versionedTitle(l, titleMap) {
+  const v = String(l.version || "").trim();
+  if (!v) return "";
+  if (!hasSiblings(l)) return "";
+  const t = String(l.title || "").trim();
+  const bare = l.name.replace(/\.safetensors$/, "").split(/[\\/]/).pop();
+  if (t.toLowerCase().includes(v.toLowerCase())) return "";
+  // 沒取過名字、或跟別人撞名：才需要補版本
+  const collides = (titleMap.get(t) || 0) > 1;
+  if (t && t !== bare && !collides) return "";
+  const base = t || bare;
+  return `${base} · ${v}`;
+}
+async function tidyTitleNames() {
+  // 同一組（modelId）裡撞名的有幾個
+  const titleMap = new Map();
+  for (const l of list) {
+    const t = String(l.title || "").trim();
+    if (t) titleMap.set(t, (titleMap.get(t) || 0) + 1);
+  }
+  const todo = list.map((l) => [l, versionedTitle(l, titleMap)]).filter(([, t]) => t);
+  if (!todo.length) return toast("沒有需要整理的名稱：同連結的檔案都已經有名稱上分得出來的版本了", "ok");
+  const groups = new Map();
+  for (const [l] of todo) groups.set(l.modelId ?? l.source?.modelId, (groups.get(l.modelId ?? l.source?.modelId) || 0) + 1);
+  const sample = todo.slice(0, 8).map(([l, t]) => `・${title(l)} → ${t}`).join("\n");
+  if (!confirm(`要把 ${todo.length} 個 LoRA 的顯示名稱補上版本嗎？（${groups.size} 個連結）\n\n${sample}${todo.length > 8 ? "\n…（還有其他）" : ""}\n\n只改顯示名稱，不動檔案；自己取過獨特名字的不會被改；改完還能個別「改名」。`)) return;
+  let ok = 0, bad = 0;
+  for (const [l, t] of todo) {
+    try { Object.assign(l, await api("/api/loras/meta", { json: { name: l.name, title: t } })); ok++; }
+    catch { bad++; }
+  }
+  await app.refreshState();
+  fillFilters(); renderPage(true);
+  toast(bad ? `已整理 ${ok} 個，${bad} 個失敗` : `已整理 ${ok} 個 LoRA 的名稱`, bad ? "err" : "ok");
 }
 
 // ---------------------------------------------------------------- 分類：列出現成的（內建＋自訂）也可以打新的

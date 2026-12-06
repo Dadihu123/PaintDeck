@@ -189,7 +189,7 @@ pub async fn settings_export(State(app): State<Shared>) -> ApiResult {
         .into_iter()
         .map(|p| json!({"name": p["name"], "data": p["data"]}))
         .collect();
-    let mut data = json!({"app": "anima_ui", "version": VERSION, "exported": now(), "settings": s, "presets": presets, "prompt_lib": app.db.lib_export()?, "lora_meta": app.db.lora_meta()?});
+    let mut data = json!({"app": "anima_ui", "version": VERSION, "exported": now(), "settings": s, "presets": presets, "prompt_lib": app.db.lib_export()?, "lora_meta": app.db.lora_meta()?, "model_meta": app.db.model_meta()?});
     let dir = app.paths.data.clone();
     if let Some(m) = data.as_object_mut() {
         m.extend(blocking(move || api_bundle::export_parts(&dir)).await);
@@ -278,8 +278,28 @@ pub async fn settings_import(State(app): State<Shared>, Body(body): Body) -> Api
         let _g = app.assets_lock.lock().await;
         super::api_lib::import(&app.db, body.get("prompt_lib"), &super::api_assets::assets_dir(&app.paths))?
     };
+    // 主模型的備忘（2026-12-06）：跟 LoRA 一樣「舊的留著、新的蓋上去」；舊版匯出檔沒有這個鍵就跳過
+    let known = app.db.model_meta()?;
+    let mut n_c = 0;
+    for (name, m) in body
+        .get("model_meta")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+    {
+        if let Value::Object(m) = m {
+            let mut merged = known
+                .get(name)
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            merged.extend(m.clone());
+            app.db.set_model_meta(name, &Value::Object(merged))?;
+            n_c += 1;
+        }
+    }
     // asset_files_missing＝幾筆資產的圖片／聲音檔沒跟來（設定檔不帶資產檔），只收了文字和縮圖
-    let mut out = json!({"ok": true, "presets": n_p, "prompt_lib": n_lib, "lora_meta": n_l, "asset_files_missing": lost});
+    let mut out = json!({"ok": true, "presets": n_p, "prompt_lib": n_lib, "lora_meta": n_l, "model_meta": n_c, "asset_files_missing": lost});
     if let (Some(o), Value::Object(r)) = (out.as_object_mut(), report.to_json()) {
         o.extend(r);
     }

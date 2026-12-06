@@ -348,6 +348,8 @@ async function download(c, ver, f) {
   if (!usable && !confirm(`「${it.name}」的底模（${ver?.base || it.base || "不明"}）生圖站內建的流程畫不了，下載後只能配匯入的工作流用。還是要下載嗎？`)) return;
   // 付費版本：生圖站不會幫你花 Buzz；沒在 C 站買過就會下載失敗
   if (ver?.paid && !confirm(`「${it.name}」的「${ver.name}」是 C 站的${ver.paid.permanent ? "付費版本" : `早鳥版本（${paidDate(ver.paid)} 以前要付費，之後免費）`}。\n要先在 C 站模型頁用 Buzz 買下，生圖站才下載得到；沒買會下載失敗。生圖站不會幫你花 Buzz。\n\n已經買過了，要下載嗎？`)) return;
+  // 下載前記住目前有哪些 LoRA：下載好之後用差集認出「剛進來的那個」（伺服器會自己決定落地檔名，前端猜不得）
+  if (it.kind === "lora") c.beforeLoras = new Set((app.state?.models?.loras || []).map((x) => x.name));
   const body = { source: it.source, id: it.id, kind: it.kind, family: fam || "", base: ver?.base || it.base || "", version: ver?.id ?? null, title: it.name,
     triggers: ver?.triggers || it.triggers || [], file: { name: f.name, path: f.path, size: f.size, sha256: f.sha256, url: f.url } };
   try {
@@ -368,6 +370,7 @@ function doneTip(c) {
 }
 
 function finish(c, ok, msg) {
+  const justFile = c.pendingFile?.name || "";
   if (ok) {
     // 剛下載的就是目前選的那個檔案：標成已安裝，卡片才會從「下載」變成「已安裝」
     if (c.pendingFile) c.pendingFile.installed = true;
@@ -382,8 +385,41 @@ function finish(c, ok, msg) {
     c.done = true;
     toast(`「${c.it.name}」下載好了${doneTip(c)}`, "ok");
     app.refreshState();
+    if (c.it.kind === "lora") nameByVersion(c, justFile);
   } else toast(`下載失敗：${msg}`, "err");
   c.paint?.();
+}
+
+/** 下載好的 LoRA 補上「模型名 · 版本」的顯示名稱（2026-12-06）
+ *  為什麼要補：C 站一個連結常常放好幾個檔案（不同衣服、不同底模），每個檔案在站上都叫同一個模型名，
+ *  下載下來整排卡片一模一樣，分不出誰是誰。這裡用「下載前後的 LoRA 清單差集」認出剛進來的檔案，
+ *  再把它的顯示名稱寫成「模型名 · 版本」。只寫顯示名稱（lora_meta.title），檔名不動。
+ *  已經有自己取的名字（不是站上的模型名）就不覆蓋。 */
+async function nameByVersion(c, justFile) {
+  const it = c.it, ver = c.ver;
+  const vname = String(ver?.name || "").trim();
+  if (!vname) return;
+  const known = c.beforeLoras || new Set();
+  const bare = String(justFile || "").replace(/\.safetensors$/i, "").toLowerCase();
+  let added = null;
+  // 檔案落地、ComfyUI 讀到清單都要一點時間：最多等 6 次（每次 0.8 秒）
+  for (let i = 0; i < 6; i++) {
+    await new Promise((r) => setTimeout(r, i ? 800 : 300));
+    try { await app.refreshState(); } catch { /* 連不上就下一輪再試 */ }
+    const fresh = (app.state?.models?.loras || []).filter((x) => !known.has(x.name));
+    if (fresh.length === 1) { added = fresh[0]; break; }
+    if (fresh.length > 1 && bare) { added = fresh.find((x) => x.name.toLowerCase().includes(bare)) || null; if (added) break; }
+  }
+  if (!added) return;
+  // 已經有名字（而且不是站上的模型原名）就尊重使用者的命名
+  const mine = String(it.name || "").trim();
+  if (added.title && added.title !== mine) return;
+  const want = vname.toLowerCase().includes(mine.toLowerCase()) ? vname : `${mine} · ${vname}`;
+  try {
+    Object.assign(added, await api("/api/loras/meta", { json: { name: added.name, title: want } }));
+    await app.refreshState();
+    toast(`「${want}」已用版本名存好，卡片上分得出是哪一版`, "ok");
+  } catch { /* 取名失敗不影響下載：使用者還是可以到 LoRA 頁按「改名」 */ }
 }
 
 async function pollDl() {

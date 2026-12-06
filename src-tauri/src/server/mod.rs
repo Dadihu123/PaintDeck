@@ -409,6 +409,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/models/scan/apply", post(api_models::scan_apply))
         .route("/api/models/inventory", get(api_models::inventory))
         .route("/api/models/defaults", post(api_models::defaults_set))
+        .route("/api/models/meta", get(api_models::meta_all).post(api_models::meta_set))
         .route("/api/models/delete", post(api_models::delete))
         .route("/api/models/other_families", get(api_models::other_families_get))
         .route("/api/models/classify", post(api_models::classify))

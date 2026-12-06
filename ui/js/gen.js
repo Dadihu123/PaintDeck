@@ -1981,6 +1981,26 @@ export function setCtrl(r, o = {}) {
   save();
 }
 
+// ---------------------------------------------------------------- 換模型（模型頁「加到生成」用）
+// 走跟手動改選單一模一樣的路：步數／CFG 換成它的預設、家族切換、記回設定。
+// 選單裡沒有這個名字（例如 checkpoints 資料夾的 SD1.5／SDXL，內建流程畫不了）就回 false，讓呼叫的人自己講原因。
+export function chooseModel(name) {
+  const sel = F("model");
+  if (!name || ![...sel.options].some((o) => o.value === name)) return false;
+  sel.value = name;
+  modelDefaults();
+  familySwitch();
+  save();
+  return true;
+}
+/** 開「模型預設」彈窗（步數／CFG／尺寸…）：先把模型換成它，再走原本那條路（模型頁「預設參數」用） */
+export function openDefaultsFor(name) {
+  if (!chooseModel(name)) return false;
+  if (fam() === "custom") return false;
+  mdOpen();
+  return true;
+}
+
 // ---------------------------------------------------------------- LoRA 疊加
 export function addLora(l, triggers) {
   if (S.loras.some((x) => x.name === l.name)) return toast("這個 LoRA 已經在清單裡了");

@@ -6,6 +6,7 @@ import * as posewear from "./posewear.js";
 import * as booru from "./booru.js";
 import * as assets from "./assets.js";
 import * as loras from "./loras.js";
+import * as ckpts from "./ckpts.js";
 import * as hub from "./hub.js";
 import * as feature from "./feature.js";
 import * as settings from "./settings.js";
@@ -53,6 +54,7 @@ function showPage(p) {
   if (p === "posewear") posewear.showPage();
   if (p === "booru") booru.show();
   if (p === "loras") loras.showPage();
+  if (p === "models") ckpts.show();
   if (p === "civitai") hub.show();
   if (p === "settings") settings.show();
   if (p === "api") llm.show();
@@ -82,6 +84,7 @@ async function refreshState() {
   setOnline(app.state.online, app.state.remaining);
   gen.onState(app.state);
   loras.onState(app.state);
+  ckpts.onState(app.state);
   settings.onState(app.state);
   pe.onStatus(app.state.pe);
   pe.refreshTask();
@@ -265,6 +268,7 @@ taglibPage.init();   // 要在 gen.init 之後：隨機頁接的是生成頁的�
 gallery.init();
 assets.init();
 loras.init();
+ckpts.init();
 hub.init();
 train.init();
 feature.initFeatures();

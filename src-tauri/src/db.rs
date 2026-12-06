@@ -30,6 +30,12 @@ CREATE TABLE IF NOT EXISTS presets (
 CREATE TABLE IF NOT EXISTS lora_meta (
   name TEXT PRIMARY KEY, data TEXT NOT NULL
 );
+-- 主模型（UNet／DiT／Checkpoint）自己的備忘：顯示名稱、我的備註、標籤、分類、收藏、伴生圖。
+-- 2026-12-06 跟 LoRA 分開一張表：LoRA 的鍵是資料夾相對路徑，主模型也會有子資料夾，混在同一張表要靠前綴分，
+-- 以後想加「模型頁專屬欄位」（例如推薦取樣設定）會很難演進。
+CREATE TABLE IF NOT EXISTS model_meta (
+  name TEXT PRIMARY KEY, data TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS prompt_lib (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   kind TEXT NOT NULL DEFAULT 'set', name TEXT NOT NULL, folder TEXT NOT NULL DEFAULT '',
@@ -237,9 +243,13 @@ impl Db {
             // 開始執行的時間：算每張花幾秒、預估剩餘時間
             con.execute("ALTER TABLE jobs ADD COLUMN started REAL", [])?;
         }
-        Ok(Db {
+        let db = Db {
             con: Mutex::new(con),
-        })
+        };
+        // 模型頁上線時還沒有 model_meta 表，備忘先借放在 lora_meta（見 migrate_borrowed_model_meta）。
+        // 開站時搬一次；搬不動也不能讓整個程式開不起來，所以失敗只吞掉。
+        let _ = db.migrate_borrowed_model_meta();
+        Ok(db)
     }
 
     fn lock(&self) -> MutexGuard<'_, Connection> {
@@ -791,6 +801,69 @@ impl Db {
         )?;
         Ok(())
     }
+
+    // ---------------------------------------------------------------- model meta（主模型的備忘）
+    /// 全部主模型的備忘（模型頁開頁時一次讀完，不用每顆發一個請求）
+    pub fn model_meta(&self) -> DbResult<Map<String, Value>> {
+        Ok(self
+            .q("SELECT * FROM model_meta", [])?
+            .into_iter()
+            .map(|r| {
+                let data = r
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .and_then(|s| serde_json::from_str(s).ok())
+                    .unwrap_or(Value::Null);
+                (key_of(&r["name"]), data)
+            })
+            .collect())
+    }
+
+    pub fn set_model_meta(&self, name: &str, data: &Value) -> DbResult<()> {
+        self.run(
+            "INSERT OR REPLACE INTO model_meta(name, data) VALUES(?,?)",
+            params![name, dumps(data)],
+        )?;
+        Ok(())
+    }
+
+    /// 模型檔被刪掉時，它的備忘也一起清掉（不然清單裡會留一筆永遠對不到檔案的孤兒）
+    pub fn drop_model_meta(&self, name: &str) -> DbResult<()> {
+        self.run("DELETE FROM model_meta WHERE name=?", params![name])?;
+        Ok(())
+    }
+
+    /// 把「借放在 lora_meta 的主模型備忘」搬進 model_meta（2026-12-06）
+    ///
+    /// 模型頁上線時主程式還沒有 model_meta 表，前端退回用 lora_meta 借放（鍵是 "__ckpt::<檔名>"，
+    /// 另外一列 "__ckpt_index__" 記哪些寫過）。有了這張表之後，開站時搬一次，之後那幾列就清掉。
+    /// 前綴是自己加的命名空間，不會誤刪使用者的 LoRA 備忘；重複執行也安全（INSERT OR REPLACE）。
+    /// 回傳搬了幾筆，給測試用。
+    pub fn migrate_borrowed_model_meta(&self) -> DbResult<usize> {
+        let borrowed = self.q(
+            "SELECT name, data FROM lora_meta WHERE substr(name, 1, 8) = '__ckpt::'",
+            [],
+        )?;
+        if borrowed.is_empty() {
+            // 索引列留著沒用（它只是退路時期的目錄），順手清掉
+            self.run("DELETE FROM lora_meta WHERE name='__ckpt_index__'", [])?;
+            return Ok(0);
+        }
+        let n = borrowed.len();
+        for r in borrowed {
+            let Some(full) = r.get("name").and_then(Value::as_str) else { continue };
+            let data = r.get("data").and_then(Value::as_str).and_then(|s| serde_json::from_str::<Value>(s).ok());
+            if let Some(data) = data.filter(|d| d.as_object().is_some_and(|o| !o.is_empty())) {
+                self.run(
+                    "INSERT OR REPLACE INTO model_meta(name, data) VALUES(?,?)",
+                    params![&full[8..], dumps(&data)],
+                )?;
+            }
+            self.run("DELETE FROM lora_meta WHERE name=?", params![full])?;
+        }
+        self.run("DELETE FROM lora_meta WHERE name='__ckpt_index__'", [])?;
+        Ok(n)
+    }
 }
 
 fn columns(con: &Connection, table: &str) -> DbResult<HashSet<String>> {
@@ -942,6 +1015,38 @@ mod tests {
         assert_ne!(db.lib_import(&imp, None).unwrap(), id);
         assert_eq!(db.lib_rename_folder("光影", "燈光").unwrap(), 1);
         assert_eq!(db.lib_item(id).unwrap().unwrap()["folder"], json!("燈光"));
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn borrowed_model_meta_moves_into_its_own_table() {
+        let dir = std::env::temp_dir().join(format!("anima_db_ckmeta_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.db");
+        let _ = std::fs::remove_file(&path);
+        {
+            // 退路時期的資料：主模型備忘借放在 lora_meta，另有一列索引
+            let db = Db::open(&path).unwrap();
+            db.set_lora_meta("__ckpt::Little/a.safetensors", &json!({"title": "半寫實", "fav": true})).unwrap();
+            db.set_lora_meta("__ckpt::Little/empty.safetensors", &json!({})).unwrap();
+            db.set_lora_meta("__ckpt_index__", &json!({"tags": ["Little/a.safetensors"]})).unwrap();
+            db.set_lora_meta("真的 LoRA.safetensors", &json!({"title": "不要動我"})).unwrap();
+        }
+        // 再開一次（＝開站）：搬進 model_meta，空的備忘不留，索引列和借放的列都清掉
+        let db = Db::open(&path).unwrap();
+        let meta = db.model_meta().unwrap();
+        assert_eq!(meta.get("Little/a.safetensors").unwrap()["title"], json!("半寫實"));
+        assert!(meta.get("Little/empty.safetensors").is_none(), "空備忘不用搬");
+        let left = db.lora_meta().unwrap();
+        assert!(left.contains_key("真的 LoRA.safetensors"), "使用者的 LoRA 備忘不能被動到");
+        assert!(!left.keys().any(|k| k.starts_with("__ckpt")), "借放的列要清掉：{:?}", left.keys().collect::<Vec<_>>());
+        // 重複執行安全
+        assert_eq!(db.migrate_borrowed_model_meta().unwrap(), 0);
+        assert_eq!(db.model_meta().unwrap().len(), 1);
+        // 模型檔刪掉時，備忘一起清
+        db.drop_model_meta("Little/a.safetensors").unwrap();
+        assert!(db.model_meta().unwrap().is_empty());
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
