@@ -1005,6 +1005,10 @@ input.flip-in.go { animation: flipit .28s ease-in-out; }
 #maskDraw { opacity: .55; }
 /* 邊緣預覽：把「遮罩擴張」「邊緣柔化」算進去的實際貼回範圍（橙色），畫在遮罩下面一層 */
 #maskEdgeCv { pointer-events: none; opacity: .85; }
+/* 換人向導：兩個圖槽（image1 底圖、image2 來源） */
+.swap-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 10px 0; }
+.swap-slot { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 8px; border-radius: 6px; background: var(--case-2); }
+.swap-slot img { max-width: 100%; max-height: 200px; border-radius: 4px; object-fit: contain; background: var(--viewer); }
 #maskSoft { width: 110px; }
 #maskZoomInfo { white-space: nowrap; }
 .cursor { position: absolute; border: 1.5px solid #fff; border-radius: 50%; pointer-events: none; mix-blend-mode: difference; transform: translate(-50%, -50%); }

@@ -130,3 +130,31 @@ test('高分局部編輯的四個新旋鈕：重繪邊長、上下文、色彩�
   assert.match(gen, /\["ipCtx", "ipCtxOut"\]/);
   assert.match(gen, /"ipSide", "ipCtx", "ipColor", "ipShowMask", "qwen21Cache", "qwen21Act",/);
 });
+
+test('換人向導：兩個圖槽、從圖庫挑、套用會排好兩張參考圖並掛 LoRA', () => {
+  assert.match(html, /<div class="modal" id="swapModal" hidden>/);
+  for (const id of ["swapPickBase", "swapPickSrc", "swapKind", "swapGo", "qwen21Swap"]) {
+    assert.ok(html.includes(`id="${id}"`), `缺少 #${id}`);
+  }
+  assert.match(gen, /function openSwap\(\) \{/);
+  assert.match(gen, /function takeSwap\(slot\) \{/);
+  assert.match(gen, /pickFromGallery\(async \(rec\) => \{/);
+  // 套用：image1 當主參考、image2 排第二，切到多圖參考的圖生圖，掛 LoRA＋寫指令
+  assert.match(gen, /refs\.setPrimary\(swapPick\.base\);/);
+  assert.match(gen, /refs\.add\(swapPick\.src, true, "person"\);/);
+  assert.match(gen, /setMode\("img2img"\);/);
+  assert.match(gen, /F\("prompt"\)\.value = act\.prompt;/);
+  assert.match(gen, /F\("qwen21Swap"\)\.onclick = openSwap;/);
+  assert.match(gen, /F\("swapGo"\)\.onclick = applySwap;/);
+  // 底圖順便當輸入圖（預覽、重用參數才對得上）
+  assert.match(gen, /S\.init = \{ \.\.\.swapPick\.base \};/);
+});
+
+test('擴圖：Qwen 2.1 先壓到 1MP 再補邊（params.outpaint.prep）', () => {
+  assert.match(gen, /prep: fam\(\) === "qwen21" \? 1024 \* 1024 : 0 \};/);
+  const rust = read("src-tauri/src/graphs.rs");
+  assert.match(rust, /if prep >= 256\.0 \* 256\.0 \{/);
+  assert.match(rust, /let \(pw, ph\) = fit_pixels\(ow, oh, prep, grid\);/);
+  // 指令範本選「擴圖」要順便切到擴圖模式（不然補邊畫布不存在）
+  assert.match(gen, /if \(act\.id === "outpaint" && S\.mode !== "outpaint"\) setMode\("outpaint"\);/);
+});

@@ -1642,11 +1642,22 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
                     return err("擴圖：至少要選一邊往外擴");
                 }
                 let li = g.add("LoadImage", json!({"image": init}));
+                // 先縮（或放大）到像素預算再補邊：參考工作流也是「原圖先壓到 1MP → 補灰邊 → 才進取樣解析度」。
+                // 大圖直接補邊會被後面的 fit_pixels 縮得很小、細節全掉；沒帶 params.outpaint.prep 就照原本直接補邊
+                let prep = or_f(op, "prep", 0.0).clamp(0.0, 4096.0 * 4096.0);
+                let li = if prep >= 256.0 * 256.0 {
+                    let (pw, ph) = fit_pixels(ow, oh, prep, grid);
+                    (ow, oh) = (pw, ph);
+                    g.scale(&li, pw, ph, "disabled", "lanczos")
+                } else {
+                    li
+                };
                 let feather = i(op.get("feather"), 40).clamp(0, 400);
                 let pad = g.add(
                     "ImagePadForOutpaint",
                     json!({"image": li, "left": l, "top": t, "right": r, "bottom": b, "feathering": feather}),
                 );
+                // 有 prep 時這裡是「壓到像素預算後」的圖（不是原解析度原圖）：MiniMax H3 擴圖會拿它當參考圖
                 orig_unpadded = Some(li);
                 orig = pad.clone();
                 full_mask = Graph::slot(&pad, 1);
@@ -2291,6 +2302,72 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Qwen 2.1 高分局部編輯（2026-12-06）：裁切框對齊 32、固定重繪邊長、遮罩畫給模型看、色彩對齊貼回、KV 快取
+    #[test]
+    fn qwen21_highres_inpaint() {
+        let dir = play_dir("qwen21_hi", 768, 512, &[(220, 170, 400, 310)]);
+        let p = json!({"mode": "inpaint", "family": "qwen21", "model": "qwen_image_2.1_int8_convrot.safetensors",
+                       "prompt": "remove the cup", "negative": "", "seed": 7, "steps": 6, "cfg": 1,
+                       "sampler": "euler", "scheduler": "simple", "init_image": "in.png", "mask": "m0.png",
+                       "align": 32, "sigmas": "viggle6", "qwen_cache": {"device": "auto", "dtype": "int8"},
+                       "inpaint": {"area": "masked", "grow": 8, "blur": 12, "padding": 64, "context": 1.25,
+                                   "side": 1024, "color_match": true, "show_mask": true}});
+        let (n, _) = build(&p, &dir, 0).unwrap();
+        // KV 快取＋蒸餾排程（params.sigmas 驅動，不看模型檔名）
+        assert_eq!(by_class(&n, "QwenImage21Cache").len(), 1);
+        let sig = by_class(&n, "ManualSigmas")[0]["inputs"]["sigmas"].as_str().unwrap().to_string();
+        assert_eq!(sig.split(", ").count(), 7, "viggle6＝6 步＋終點 0");
+        // 裁切框對齊 32，重繪邊長固定 1024（長邊）
+        let crop = &by_class(&n, "ImageCrop")[0]["inputs"];
+        for k in ["x", "y", "width", "height"] {
+            assert_eq!(crop[k].as_i64().unwrap() % 32, 0, "裁切框要對齊 32：{k}");
+        }
+        // 重繪邊長＝params.inpaint.side（長邊 1024、而且對齊 32）
+        let sizes: Vec<(i64, i64)> = by_class(&n, "ImageScale")
+            .iter()
+            .filter_map(|v| Some((v["inputs"]["width"].as_i64()?, v["inputs"]["height"].as_i64()?)))
+            .collect();
+        assert!(
+            sizes.iter().any(|&(w, h)| w.max(h) == 1024 && w % 32 == 0 && h % 32 == 0),
+            "找不到長邊 1024、對齊 32 的重繪尺寸：{sizes:?}"
+        );
+        // 遮罩畫給模型看（多一張 ImageBlend）＋色彩對齊貼回（自家節點，不走核心的 ImageCompositeMasked）
+        assert_eq!(by_class(&n, "ImageBlend").len(), 1, "show_mask 要疊一張遮罩可視圖");
+        assert_eq!(by_class(&n, "AnimaMaskStitch").len(), 1);
+        assert!(by_class(&n, "ImageCompositeMasked").is_empty(), "色彩對齊時不該再走核心貼回");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 擴圖（2026-12-06）：先壓到 params.outpaint.prep 再補邊、四邊對齊 32；沒有 prep 就照原本直接補邊
+    #[test]
+    fn qwen21_outpaint_prep() {
+        let dir = play_dir("qwen21_out", 640, 480, &[]);
+        let p = json!({"mode": "outpaint", "family": "qwen21", "model": "qwen_image_2.1_int8_convrot.safetensors",
+                       "prompt": "a beach", "negative": "", "seed": 3, "steps": 6, "cfg": 1,
+                       "sampler": "euler", "scheduler": "simple", "init_image": "in.png", "align": 32,
+                       "outpaint": {"left": 300, "top": 0, "right": 300, "bottom": 100, "feather": 0, "prep": 1048576.0},
+                       "inpaint": {"grow": 8, "blur": 16}});
+        let (n, info) = build(&p, &dir, 0).unwrap();
+        let pad = by_class(&n, "ImagePadForOutpaint")[0].clone();
+        let up = pad["inputs"]["image"][0].as_str().unwrap().to_string();
+        let up_node = n.get(&up).unwrap();
+        assert_eq!(up_node["class_type"], "ImageScale", "有 prep 就要先把原圖壓到像素預算");
+        let (sw, sh) = (up_node["inputs"]["width"].as_i64().unwrap(), up_node["inputs"]["height"].as_i64().unwrap());
+        assert_eq!((sw % 32, sh % 32), (0, 0), "壓圖後也要對齊 32");
+        let pad = &pad["inputs"];
+        assert_eq!(
+            (pad["left"].as_i64(), pad["bottom"].as_i64(), pad["feathering"].as_i64()),
+            (Some(320), Some(128), Some(0)),
+            "四邊對齊 32、羽化照參數"
+        );
+        assert_eq!(
+            (info["width"].as_i64().unwrap(), info["height"].as_i64().unwrap()),
+            (sw + 640, sh + 128),
+            "輸出尺寸＝壓過的圖＋補邊"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     /// 蒸餾排程（2026-12-06）：4／5／6 步只是砍掉 6 步的高噪那一端；6 步必須跟原本的 turbo_sigmas 一字不差
     #[test]

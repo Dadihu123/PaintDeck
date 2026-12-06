@@ -351,6 +351,10 @@ export function init() {
   F("qwen21Distill").onchange = (e) => setQwen21Distill(e.target.value);
   F("qwen21Consist").onchange = (e) => setQwen21Consist(e.target.checked);
   F("qwen21ActGo").onclick = () => setQwen21Act(F("qwen21Act").value);
+  F("qwen21Swap").onclick = openSwap;
+  F("swapPickBase").onclick = () => takeSwap("base");
+  F("swapPickSrc").onclick = () => takeSwap("src");
+  F("swapGo").onclick = applySwap;
   F("qwen21Cache").onchange = () => save();
   F("ipMethod").onchange = () => { F("denoise").value = F("ipMethod").value === "lllite" ? 1 : 0.75; F("denoiseOut").textContent = F("denoise").value; save(); };
   F("ipArea").onchange = () => { F("ipPadRow").hidden = F("ipArea").value !== "masked"; save(); };
@@ -1138,12 +1142,69 @@ function setQwen21Act(id) {
     renderLoras();
   }
   F("prompt").value = act.prompt;
+  // 擴圖的指令要在「擴圖」模式下才有意義（那裡才有往外補邊的畫布）
+  if (act.id === "outpaint" && S.mode !== "outpaint") setMode("outpaint");
   save();
   renderTrig();
   const two = /head|body/.test(act.id);
   toast(l
     ? `${act.label}：已掛「${l.name.split(/[\\/]/).pop()}」並寫好觸發詞${two ? "（要兩張參考圖：image1 底圖、image2 來源）" : ""}`
     : `${act.label}：這台沒有這顆 LoRA（${act.file}），觸發詞已寫好，掛上 LoRA 才會有效`, l ? "ok" : "err");
+}
+
+// 換人（換頭／換身）：兩張圖＋對應的 bfs LoRA＋作者的指令，一次排好。
+// 走的是多圖參考（qwen21 有兩張參考圖時 effectiveMode() 就是 multiref，後端把兩張都餵給視覺編碼器）。
+const swapPick = { base: null, src: null };
+
+function openSwap() {
+  swapPick.base = S.init?.name ? { name: S.init.name, width: S.init.width, height: S.init.height } : null;
+  swapPick.src = null;
+  paintSwap();
+  openModal("#swapModal");
+}
+
+function paintSwap() {
+  for (const [slot, imgId, nameId] of [["base", "swapBaseImg", "swapBaseName"], ["src", "swapSrcImg", "swapSrcName"]]) {
+    const r = swapPick[slot];
+    const im = F(imgId), nm = F(nameId);
+    if (!im || !nm) return;
+    im.hidden = !r;
+    if (r) im.src = `/input/${encodeURIComponent(r.name)}`;
+    nm.textContent = r ? r.name : "還沒選";
+  }
+}
+
+/** 從圖庫挑一張，放進指定槽（image1 底圖／image2 來源） */
+function takeSwap(slot) {
+  pickFromGallery(async (rec) => {
+    try {
+      const r = await api("/api/to_input", { json: { id: rec.id } });
+      swapPick[slot] = r;
+      paintSwap();
+    } catch (e) { toast("放進輸入資料夾失敗：" + e.message, "err"); }
+  }, { title: slot === "base" ? "選 image1（底圖）" : "選 image2（來源）" });
+}
+
+/** 套用：掛 LoRA、把兩張圖排進參考圖、寫好指令、切到多圖參考的圖生圖 */
+function applySwap() {
+  if (!swapPick.base || !swapPick.src) return toast("兩張圖都要選：image1 是底圖、image2 是來源", "err");
+  if (fam() !== "qwen21") return toast("換人只有 Qwen 2.1 的 bfs LoRA 能用：請先切成 Qwen 2.1 的模型", "err");
+  const act = QWEN21_ACTS.find((a) => a.id === (F("swapKind").value === "body" ? "body" : "head"));
+  const l = (app.state?.models?.loras || []).find((x) => act.lora.test(x.name));
+  if (!l) return toast(`這台沒有「${act.label}」的 LoRA（${act.file}）：放進 models\\loras\\qwen21 再試`, "err");
+  setMode("img2img");
+  S.init = { ...swapPick.base };
+  refs.setPrimary(swapPick.base);
+  refs.add(swapPick.src, true, "person");
+  const have = S.loras.find((x) => x.name === l.name);
+  if (have) Object.assign(have, { enabled: true, strength: 1 });
+  else S.loras.push({ name: l.name, strength: 1, enabled: true, title: l.title, min: l.min, max: l.max, slider: l.slider });
+  F("prompt").value = act.prompt;
+  F("denoise").value = 1;
+  F("denoiseOut").textContent = "1";
+  renderLoras(); renderTrig(); showInit(); syncSize(); save();
+  closeModal("#swapModal");
+  toast(`已排好：image1＝${swapPick.base.name}、image2＝${swapPick.src.name}，掛上「${l.name.split(/[\\/]/).pop()}」`, "ok");
 }
 
 /** Qwen 2.1 專屬那幾列：蒸餾 LoRA 選單、一致性 LoRA、32 對齊與 CFG 1 的說明（其他家族整組藏起來） */
@@ -2198,7 +2259,9 @@ export function collectParams() {
   }
   if (S.mode === "outpaint") {
     const v = opVals();
-    p.outpaint = { top: v.opTop, bottom: v.opBottom, left: v.opLeft, right: v.opRight, feather: num("opFeather") };
+    p.outpaint = { top: v.opTop, bottom: v.opBottom, left: v.opLeft, right: v.opRight, feather: num("opFeather"),
+      // 參考工作流的順序：原圖先壓到 1MP 再補邊，最後才放大到 1.5MP 交給模型（大圖直接補邊會被縮到沒細節）
+      prep: fam() === "qwen21" ? 1024 * 1024 : 0 };
     p.inpaint = { grow: 8, blur: 16, side: +F("ipSide").value, color_match: F("ipColor").checked };
   }
   if (S.mode === "upscale") p.upscale = { upscaler: F("upModel").value, scale: +F("upScale").value, refine: F("upRefine").checked, denoise: num("upDenoise") };

@@ -109,7 +109,7 @@
       <label class="check" id="qwen21ConsistRow" hidden title="一致性 LoRA（consistency／无位移）：改圖時只動提示詞講到的地方，其他像素保持原樣。做換衣服、換配件、局部修補時開著，整張圖會穩很多"><input type="checkbox" id="qwen21Consist"> 保持原圖不變（一致性 LoRA）</label>
       <div class="muted sm" id="qwen21Note" hidden></div>
       <!-- 照參考工作流 Note 的 LoRA×觸發詞對照表：選一個動作＝掛對應 LoRA＋把作者的觸發詞寫進提示詞 -->
-      <div class="row gap wrap" id="qwen21ActRow" hidden><span class="sub inline">指令範本</span><select id="qwen21Act" aria-label="Qwen 2.1 指令範本"></select><button class="akey sm" id="qwen21ActGo" type="button">套用</button><span class="muted sm" id="qwen21ActInfo"></span></div>
+      <div class="row gap wrap" id="qwen21ActRow" hidden><span class="sub inline">指令範本</span><select id="qwen21Act" aria-label="Qwen 2.1 指令範本"></select><button class="akey sm" id="qwen21ActGo" type="button">套用</button><button class="akey sm" id="qwen21Swap" type="button" title="換頭／換身向導：從圖庫挑 image1 底圖和 image2 來源，自動掛 bfs LoRA、排好參考圖、寫好指令">換人…</button><span class="muted sm" id="qwen21ActInfo"></span></div>
       <div class="row gap wrap" id="qwen21CacheRow" hidden><span class="sub inline">KV 快取</span><select id="qwen21Cache" aria-label="Qwen 2.1 KV 快取"><option value="off">不用</option><option value="auto|default" selected>自動（無損）</option><option value="auto|int8">自動＋int8（省一半記憶體）</option><option value="cpu|int8">CPU＋int8（最省）</option></select><span class="muted sm">改圖時把前綴留在快取裡（comfy-core 0.36 起才有；舊版 ComfyUI 會自動跳過）</span></div>
       <div class="muted sm" id="modelHint"></div>
       <div class="row gap wrap" id="exportRow"><button class="akey sm" id="readMeta" data-ic="rewind" type="button" title="拖一張圖進來，讀出它的提示詞、步數、取樣器、種子、模型、LoRA，可以直接套用（ComfyUI、WebUI、C 站原圖都看得懂）">讀圖片參數…</button><button class="akey sm" id="exportGraph" data-ic="floppy" type="button" title="把目前這個功能（照生成頁現在的設定）存成 ComfyUI 工作流，拿到 ComfyUI 改好再匯回來，就能取代內建的">拿去 ComfyUI 改…</button></div>
@@ -2094,6 +2094,19 @@
       <button class="akey go" id="maskDone" type="button">完成</button>
     </div>
     <div class="mask-stage" id="maskStage"><canvas id="maskBase"></canvas><canvas id="maskEdgeCv"></canvas><canvas id="maskDraw"></canvas><div class="cursor" id="maskCursor"></div></div>
+  </div>
+</div>
+
+<div class="modal" id="swapModal" hidden>
+  <div class="dialog">
+    <div class="row between"><b>換人（Qwen 2.1）</b><button class="minikey red" data-close data-ic="power" type="button" aria-label="關閉"></button></div>
+    <div class="muted sm">image1＝底圖（場景、光線、姿勢照它），image2＝來源（換上它的頭或身體）。兩張都會排進參考圖，順序不能顛倒；按「套用」會掛上對應的 bfs LoRA 並寫好指令。</div>
+    <div class="swap-grid">
+      <div class="swap-slot"><span class="sub">image1 底圖</span><img id="swapBaseImg" alt="" hidden><span class="muted sm" id="swapBaseName">還沒選</span><button class="akey sm" id="swapPickBase" type="button">從圖庫選</button></div>
+      <div class="swap-slot"><span class="sub">image2 來源</span><img id="swapSrcImg" alt="" hidden><span class="muted sm" id="swapSrcName">還沒選</span><button class="akey sm" id="swapPickSrc" type="button">從圖庫選</button></div>
+    </div>
+    <div class="row gap wrap"><span class="sub">換什麼</span><select id="swapKind" aria-label="換什麼"><option value="head">換頭（保留底圖的眼神、頭部角度、微表情）</option><option value="body">換身（保留底圖的姿勢、手腳位置）</option></select></div>
+    <div class="row gap wrap"><span class="grow"></span><button class="akey" data-close type="button">取消</button><button class="akey go" id="swapGo" type="button">套用（掛 LoRA＋排好兩張圖＋寫好指令）</button></div>
   </div>
 </div>
 

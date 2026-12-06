@@ -407,6 +407,7 @@ impl Comfy {
         let mut nodes = nodes.clone();
         fix_loaders(self, &mut nodes).await?;
         drop_missing_optional(self, &mut nodes).await;
+        downgrade_missing_stitch(self, &mut nodes).await;
         crate::diagnostics::snapshot("workflow_api", &nodes);
         // 工作節點：存檔前綴加標記（兩台同秒存檔才不會撞名）、遠端先把輸入圖傳過去
         if let Some(n) = &self.node {
@@ -1090,6 +1091,32 @@ async fn drop_missing_optional(comfy: &Comfy, nodes: &mut Value) {
         if used && comfy.object_info(cls).await.is_err() {
             strip_model_passthrough(nodes, cls);
         }
+    }
+}
+
+/// 自家的貼回節點（extras 的 AnimaMaskStitch）：ComfyUI 還沒重開、還沒換到新版 extras 時，
+/// 換回核心的 ImageCompositeMasked（少了「用遮罩外那一圈拉回偏色」，但圖照樣畫得出來，不會整單失敗）
+async fn downgrade_missing_stitch(comfy: &Comfy, nodes: &mut Value) {
+    let Some(map) = nodes.as_object() else { return };
+    let ids: Vec<String> = map
+        .iter()
+        .filter(|(_, n)| n["class_type"] == "AnimaMaskStitch")
+        .map(|(id, _)| id.clone())
+        .collect();
+    if ids.is_empty() || comfy.object_info("AnimaMaskStitch").await.is_ok() {
+        return;
+    }
+    let Some(map) = nodes.as_object_mut() else { return };
+    for id in ids {
+        let Some(node) = map.get_mut(&id) else { continue };
+        let i = node["inputs"].clone();
+        // 欄位名對不上（哪天 extras 改了名）就不要硬換：留給 ComfyUI 報錯比默默組出 null 好查
+        if i["image"].is_null() || i["fixed"].is_null() || i["mask"].is_null() {
+            continue;
+        }
+        node["class_type"] = json!("ImageCompositeMasked");
+        node["inputs"] = json!({"destination": i["image"], "source": i["fixed"], "x": i["x"], "y": i["y"],
+                                "resize_source": false, "mask": i["mask"]});
     }
 }
 
