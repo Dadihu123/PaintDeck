@@ -326,7 +326,7 @@ function row(l) {
       l.user_note ? noteLine(l.user_note) : null),
     el("div", { class: "ft" },
       el("span", { class: "sub" }, "強度"),
-      el("input", { type: "number", step: 0.05, min: -2, max: 3, value: l.strength ?? 0.8, style: "width:62px", "aria-label": "預設強度", onchange: (e) => setMeta(l, { strength: +e.target.value }) }),
+      el("input", { type: "number", step: "any", inputmode: "decimal", value: l.strength ?? 0.8, style: "width:62px", "aria-label": "預設強度", title: "預設強度：沒有上下限（有些 LoRA 要 -10～10）", onchange: (e) => setStrength(l, e.target.value) }),
       el("button", { class: "btn sm primary", onclick: add }, "加到生成"),
       el("button", { class: "btn sm", onclick: () => openPreview(l) }, "換預覽圖"),
       el("button", { class: "btn sm", onclick: () => editTriggers(l) }, "改觸發詞"),
@@ -388,7 +388,7 @@ function card(l) {
       agentDesc(l),
       el("div", { class: "ft" },
         el("span", { class: "sub" }, "預設強度"),
-        el("input", { type: "number", step: 0.05, min: -2, max: 3, value: l.strength ?? 0.8, style: "width:70px", "aria-label": "預設強度", onchange: (e) => setMeta(l, { strength: +e.target.value }) })),
+        el("input", { type: "number", step: "any", inputmode: "decimal", value: l.strength ?? 0.8, style: "width:70px", "aria-label": "預設強度", title: "預設強度：沒有上下限（有些 LoRA 要 -10～10）", onchange: (e) => setStrength(l, e.target.value) })),
       el("div", { class: "ft" },
         el("button", { class: "btn sm primary", onclick: () => { import("./gen.js").then((g) => { g.addLora(l, true); app.showPage("gen"); toast(`已加入「${title(l)}」`, "ok"); }); } }, "加到生成"),
         el("button", { class: "btn sm", onclick: () => editTriggers(l) }, "改觸發詞"),
@@ -413,6 +413,15 @@ async function remove(l) {
     await app.refreshState();
     fillFilters(); renderPage(true);
   } catch (e) { toast(e.message, "err"); }
+}
+
+/** 預設強度：只收真的數字。空白／亂打就還原，不要把 0 或 NaN 寫進 lora_meta
+ *  （2026-12-06：不再限制 -2～3，滑桿類 LoRA 要 -10～10 才正常） */
+function setStrength(l, raw) {
+  const txt = String(raw ?? "").trim();
+  const n = txt === "" ? NaN : +txt;
+  if (!Number.isFinite(n)) { renderPage(true); return; }
+  setMeta(l, { strength: n });
 }
 
 async function setMeta(l, patch, rerender) {

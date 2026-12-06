@@ -2010,18 +2010,21 @@ export function addLora(l, triggers) {
   save();
 }
 
-const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+// （2026-12-06 移除 clamp：LoRA 強度不再夾範圍，數字欄打多少就送多少）
 
 // 強度對照：其他設定與種子都固定，只改這個 LoRA 的強度，各生成一張
 async function sweep(l) {
   if (!app.state?.online) return toast("ComfyUI 沒有連線", "err");
   if (S.mode === "upscale") return toast("放大模式不能做強度對照", "err");
   if (mismatch(l)) return toast("這個 LoRA 跟目前的模型不同家族，生成時會被略過，沒辦法比較強度", "err");
-  const lo = l.min ?? -2, hi = l.max ?? 3;
-  // 範圍很大的滑桿（例如 ±20 的胸部滑桿）按比例取點，否則 -1～2 根本看不出差別
+  // 對照範圍：LoRA 自己的建議範圍（l.min／l.max）＋目前填的值（有人會把手動打的 -8 也拿來對照）
+  const cur = Number.isFinite(+l.strength) ? +l.strength : 1;
+  const lo = Math.min(l.min ?? -2, cur), hi = Math.max(l.max ?? 3, cur);
+  // 範圍很大的滑桿（例如 ±20 的胸部滑桿、-10～10 的增益類）按比例取點，否則 -1～2 根本看不出差別
   const span = Math.max(Math.abs(lo), Math.abs(hi));
-  const vals = (span > 4 ? [-span / 2, -span / 4, 0, span / 4, span / 2] : lo < 0 ? [-1, 0, 1, 2] : [0, 0.5, 1, 1.5, 2])
-    .filter((v) => v >= lo && v <= hi);
+  const round2 = (v) => Math.round(v * 100) / 100;
+  const vals = [...new Set((span > 4 ? [lo, lo / 2, 0, hi / 2, hi] : lo < 0 ? [-1, 0, 1, 2] : [0, 0.5, 1, 1.5, 2])
+    .filter((v) => v >= lo && v <= hi).map(round2))];
   const p = collectParams();
   const sourceRevision = (p.init_image || p.refs?.length) ? viewsrc.inputRevision() : null;
   if (p.mode === "multiref" ? !p.refs?.length : S.mode !== "txt2img" && !p.init_image) return toast("請先放入圖片", "err");
@@ -2101,15 +2104,29 @@ function renderLoras() {
         onclick: (e) => { e.stopPropagation(); loras.openUserNote(l.name); } })
       : null;
     if (noteBtn) setIc(noteBtn, "memo");   // 便條圖示（線條圖，跟其他按鈕一致；不用 emoji）
+    // 強度：滑桿照 LoRA 自己的建議範圍走（l.min／l.max，沒設定就 -1～2），
+    // 但**數字欄位不設上限**——有些 LoRA（滑桿類、增益類）要 -10～10 才正常，硬夾在 -2～3 會直接不能用。
+    // 滑桿的範圍會跟著數字欄的值放寬，不然打 -8 之後拉桿卡在最左邊，看起來像被吃掉（2026-12-06 反應）。
+    const cur = Number.isFinite(+l.strength) ? +l.strength : 1;
+    const lo = Math.min(l.min ?? -1, cur);
+    const hi = Math.max(l.max ?? 2, cur);
     const row = el("div", { class: "lora-item two" + (l.enabled && !bad ? "" : " off") + (bad ? " mismatch" : "") },
       el("input", { type: "checkbox", checked: l.enabled, title: "暫時停用", onchange: (e) => { l.enabled = e.target.checked; renderLoras(); save(); } }),
       el("div", { class: "nmw", title: (note ? note + "\n\n" : "") + l.name },
         el("div", { class: "nm-row" }, el("b", { class: "nm" }, nm.name), noteBtn), nm.file ? el("small", { class: "fn" }, nm.file) : null),
       el("button", { class: "icon lx", title: "移除", onclick: () => { S.loras.splice(i, 1); renderLoras(); save(); } }, "✕"),
-      el("input", { type: "range", min: l.min ?? -1, max: l.max ?? 2, step: 0.05, value: l.strength, title: "左右拖曳調整強度",
+      el("input", { type: "range", min: lo, max: hi, step: 0.05, value: l.strength, title: `左右拖曳調整強度（這個範圍是 ${lo}～${hi}；要更極端的值直接在中間那格打數字）`,
         oninput: (e) => { l.strength = +e.target.value; row.querySelector("input[type=number]").value = l.strength; save(); } }),
-      el("input", { type: "number", min: l.min ?? -2, max: l.max ?? 3, step: 0.05, value: l.strength,
-        onchange: (e) => { l.strength = clamp(+e.target.value, l.min ?? -2, l.max ?? 3); renderLoras(); save(); } }),
+      // 數字欄：type=number 但不給 min／max（給了瀏覽器會擋、也會標紅），step=any 讓 -8.37 這種也收得進去
+      el("input", { type: "number", step: "any", inputmode: "decimal", class: "lstr", value: l.strength,
+        title: "強度：隨便填，沒有上下限（-10～10 也可以）。負數＝反向。",
+        onchange: (e) => {
+          const v = e.target.value.trim();
+          const n = v === "" ? NaN : +v;
+          // 打空白或亂打就還原成原本的值，不要變成 0 或 NaN 送進 ComfyUI
+          l.strength = Number.isFinite(n) ? n : (Number.isFinite(+l.strength) ? +l.strength : 1);
+          renderLoras(); save();
+        } }),
       el("button", { class: "icon", title: "強度對照：同一個種子，用幾種強度各畫一張", onclick: () => sweep(l) }, "⇆"),
       note ? el("div", { class: "lora-note" + (S.openNotes.has(l.name) ? " open" : ""), title: "點一下展開／收合",
         onclick: (e) => { S.openNotes.has(l.name) ? S.openNotes.delete(l.name) : S.openNotes.add(l.name); e.currentTarget.classList.toggle("open"); } }, note) : null);
