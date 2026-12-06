@@ -90,6 +90,8 @@ function collectRefs() {
   for (const x of items) {
     if (x.use === "ref") refs.push({ kind: x.kind, name: x.name });
     else if (x.use === "guide") refs.push({ kind: "video", name: x.name });
+    // 「動起來」的首帧在這裡是 anchor(secs=0)：tela 沒有首帧鎖定，只能當參考圖用
+    else if (x.use === "anchor" && Number(x.secs) === 0) refs.push({ kind: x.kind, name: x.name, anchor: true });
     else unsupported.push(x.use);
   }
   return { refs: refs.filter((r) => r.kind === "image" || r.kind === "video"), unsupported, p };
@@ -103,6 +105,7 @@ async function go() {
   const prompt = own || page;
   if (!prompt) return toast("寫一句提示詞：卡片上的框，或頁面上的點子／提示詞", "err");
   if (unsupported.length) toast(`Tela 不支援：${[...new Set(unsupported)].join("、")}（已忽略）`, "");
+  if (refs.some((r) => r.anchor)) toast("Tela 沒有首帧鎖定：這張首帧只當參考圖用；要真首帧請用上面的「生成」", "");
   UI.go.disabled = true;
   UI.save.disabled = true;
   UI.video.hidden = true;
