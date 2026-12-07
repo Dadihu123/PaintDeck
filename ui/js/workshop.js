@@ -57,7 +57,7 @@ const ZH = {
   "Final": "最終效果",
   "Light Color": "光源顏色",
   "Light Cursor": "光源跟隨",
-  "Follow Mouse": "跟隨滑鼠",
+  "Follow Mouse": "跟隨鼠標",
   "BG Color": "背景色",
   "Detect BG": "自動偵測背景",
   "Hide BG": "隱藏背景",
@@ -77,6 +77,10 @@ const ZH = {
   "Outline": "外框",
   "Outline Strength": "外框強度",
   "Pixel Art Lighter": "像素法線工具",
+  "Normal Map": "法線圖",
+  "Off": "關閉",
+  "Follow": "跟隨",
+  "Mouse": "鼠標",
   "Select the Albedo image to use.": "請先選一張原圖（Albedo）。",
   "Load Albedo Image": "載入原圖",
   "No file selected": "還沒選檔案",
@@ -89,8 +93,10 @@ const ZH = {
 const ZH_KEYS = Object.keys(ZH).sort((a, b) => b.length - a.length);
 const ZH_MAP = new Map(ZH_KEYS.map((k) => [k.trim(), ZH[k]]));
 
+const norm = (s) => s.replace(/\s+/g, " ").trim();
+
 function zhText(s) {
-  const t = s.trim();
+  const t = norm(s);
   if (!t) return null;
   if (ZH_MAP.has(t)) return ZH_MAP.get(t);
   // 大小寫不敏感（工具裡有些標題是全大寫）
@@ -106,7 +112,10 @@ function translateTree(root) {
   while (walker.nextNode()) {
     const n = walker.currentNode;
     const rep = zhText(n.nodeValue);
-    if (rep && n.nodeValue.trim() === n.nodeValue.trim()) jobs.push([n, n.nodeValue.replace(n.nodeValue.trim(), rep)]);
+    if (!rep) continue;
+    // 保留原本前後的空白，只換掉文字本體（原文常有換行＋縮排）
+    const m = /^(\s*)[\s\S]*?(\s*)$/.exec(n.nodeValue);
+    jobs.push([n, `${m ? m[1] : ""}${rep}${m ? m[2] : ""}`]);
   }
   for (const [n, v] of jobs) n.nodeValue = v;
   for (const el2 of root.querySelectorAll?.("[title],[aria-label],[placeholder]") || []) {
@@ -129,7 +138,7 @@ function localizeFrame(win) {
         if (n.nodeType === 1) translateTree(n);
         else if (n.nodeType === 3) {
           const rep = zhText(n.nodeValue);
-          if (rep) n.nodeValue = n.nodeValue.replace(n.nodeValue.trim(), rep);
+          if (rep) n.nodeValue = rep;
         }
       }
     }

@@ -2690,7 +2690,7 @@ html.solo .side-nav { display: none; }
 .lb-stage img { transform-origin: center center; transition: transform .08s linear; will-change: transform; touch-action: none; }
 .lb-stage img.blur { filter: blur(22px); }
 .lb-stage img.blur:hover { filter: none; }
-.lb-zoom { position: absolute; left: 10px; bottom: 10px; z-index: 3; display: flex; align-items: center; gap: 6px;
+.lb-zoom { display: flex; align-items: center; gap: 6px; margin: 2px 0 4px;
   padding: 5px 8px; border-radius: 7px; background: color-mix(in srgb, var(--case) 88%, transparent);
   border: 1px solid var(--key-dark-side); box-shadow: 0 4px 14px rgba(0,0,0,.4); }
 .lb-zoom input[type=range] { width: 120px; }

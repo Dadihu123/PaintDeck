@@ -155,8 +155,7 @@ fn installed_keys(app: &Shared) -> HashSet<String> {
             out.insert(format!("{source}:{model}:{ver}"));
         }
     }
-    for (name, m) in app.db.lora_meta().unwrap_or_default() {
-        let _ = &name;
+    for (_name, m) in app.db.lora_meta().unwrap_or_default() {
         let id = m.get("modelId").or_else(|| m.get("model_id")).and_then(Value::as_i64);
         let vid = m.get("versionId").or_else(|| m.get("version_id")).and_then(Value::as_i64);
         if let (Some(a), Some(b)) = (id, vid) {
