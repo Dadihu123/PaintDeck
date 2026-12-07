@@ -107,6 +107,27 @@ async fn state_lists_loras_after_individual_node_errors() {
     assert_eq!(v["models"]["samplers"], json!(["euler"]));
 }
 
+/// trash:true 是「搬到待刪除」，不是刪掉：檔案要還在，而且在 <root>/待刪除/模型 底下
+#[tokio::test]
+async fn model_delete_trash_moves_file_instead_of_removing() {
+    let base = station("model_delete_trash").await;
+    let root = std::env::temp_dir().join("anima_route_test/model_delete_trash/comfy/models/loras");
+    let name = "角色/垃圾桶測試.safetensors";
+    let file = root.join(name);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, b"model fixture").unwrap();
+
+    let inventory = import_get(&base, "/api/models/inventory").await;
+    let group = inventory["groups"].as_array().unwrap().iter().find(|g| g["kind"] == "loras").unwrap();
+    let row = group["files"].as_array().unwrap().iter().find(|f| f["name"] == name).unwrap();
+    let (status, response) = post(&base, "/api/models/delete", json!({"root": row["root"], "name": row["name"], "trash": true})).await;
+    assert_eq!(status, 200, "{response}");
+    assert!(!file.exists(), "原檔要搬走");
+    let moved = response["moved_to"].as_str().expect("trash 模式要回搬去哪裡");
+    assert!(moved.contains("待刪除"), "搬到待刪除底下：{moved}");
+    assert!(std::path::Path::new(moved).is_file(), "搬過去的檔案要真的在：{moved}");
+}
+
 #[tokio::test]
 async fn model_delete_removes_inventory_file() {
     let base = station("model_delete_inventory").await;

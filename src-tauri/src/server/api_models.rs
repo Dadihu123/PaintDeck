@@ -430,7 +430,12 @@ pub async fn delete(State(app): State<Shared>, Body(body): Body) -> ApiResult {
     .await?;
     // 檔案刪掉了，它的備忘（顯示名稱、備註、伴生圖）也一起清掉，不然清單裡留一筆永遠對不到檔案的孤兒
     app.db.drop_model_meta(&meta_key)?;
-    ok(json!({"ok": true, "moved_to": moved.map(|p| p.display().to_string())}))
+    // 舊介面（直接刪）維持 {ok:true}；只有 trash 模式才多一個 moved_to
+    let mut out = json!({"ok": true});
+    if let Some(p) = moved {
+        out["moved_to"] = json!(p.to_string_lossy());
+    }
+    ok(out)
 }
 
 fn delete_model(comfyui: &Path, root: &str, name: &str) -> Result<(), ApiError> {
