@@ -89,6 +89,8 @@ pub const MODE_LORAS: &[(&str, &str, &str)] = &[
     ("live", "minimax_h3_live_wallpaper_v1.0_ref2va_r64.safetensors", "live_wallpaper:"),
 ];
 /// Fun ControlNet Union（Comfy-Org/MiniMax-H3 model_patches）
+pub const SEEDVR2_UNET: &str = "seedvr2_3b_int8_convrot.safetensors";
+pub const SEEDVR2_VAE: &str = "seedvr2_ema_vae_fp16.safetensors";
 pub const CONTROL_PATCH: &str = "minimax_h3_fun_controlnet_union_pruned_int8_convrot.safetensors";
 
 type R<T> = Result<T, GraphError>;
@@ -692,6 +694,21 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
         g.add("SamplerCustomAdvanced", json!({"noise": noise, "guider": guider, "sampler": ks, "sigmas": sched, "latent_image": latent}))
     };
     let images = g.add("VAEDecode", json!({"samples": samples, "vae": vae}));
+    // 成品放大：SeedVR2 3B（2×）。用核心節點串起來：預處理 → tiled VAE 編碼 → 條件 → 1 步取樣 → tiled 解碼 → 對色
+    let images = if truthy(p.get("upscale")) {
+        let sv_unet = g.add("UNETLoader", json!({"unet_name": SEEDVR2_UNET, "weight_dtype": "default"}));
+        let sv_vae = g.add("VAELoader", json!({"vae_name": SEEDVR2_VAE}));
+        let pre = g.add("SeedVR2Preprocess", json!({"resized_images": images}));
+        let enc = g.add("VAEEncodeTiled", json!({"pixels": pre.clone(), "vae": sv_vae.clone(), "tile_size": 512, "overlap": 128, "temporal_size": 4096, "temporal_overlap": 8}));
+        let cond = g.add("SeedVR2Conditioning", json!({"model": sv_unet.clone(), "vae_conditioning": enc.clone()}));
+        let ks2 = g.add("KSampler", json!({"model": sv_unet, "positive": G::out(&cond, 0), "negative": G::out(&cond, 1),
+                                              "latent_image": enc, "seed": seed, "steps": 1, "cfg": 1.0,
+                                              "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0}));
+        let dec = g.add("VAEDecodeTiled", json!({"samples": ks2, "vae": sv_vae, "tile_size": 512, "overlap": 128, "temporal_size": 4096, "temporal_overlap": 8}));
+        g.add("SeedVR2PostProcessing", json!({"images": dec, "original_resized_images": pre, "color_correction_method": "lab"}))
+    } else {
+        images
+    };
     let audio = g.add("VAEDecodeAudio", json!({"samples": samples, "vae": avae}));
     let video = g.add("CreateVideo", json!({"images": images, "fps": FPS as f64, "audio": audio}));
     g.add("SaveVideo", json!({"video": video, "filename_prefix": "AnimaWeb/video", "format": "auto", "format.codec": "auto"}));

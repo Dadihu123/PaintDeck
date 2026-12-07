@@ -1155,6 +1155,7 @@ function params() {
   if (F("h3TwoPass").checked && !F("h3TwoPass").disabled) p.two_pass = true;
   else if (F("h3SelfLift").checked && !F("h3SelfLift").disabled) p.selflift = true;
   if (F("h3Speedup").checked) p.speedup = true;
+  if (F("h3Upscale")?.checked) p.upscale = true;   // 成品放大 2×（SeedVR2）
   const seed = F("h3Seed").value.trim();
   p.seed = seed === "" ? -1 : +seed;
   p.loras = loras.filter((l) => l.name).map((l) => ({ name: l.name, strength: +l.strength || 1 }));

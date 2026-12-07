@@ -2403,5 +2403,50 @@
   "tips_zh": "長相、身材要寫清楚，每段都重寫。",
   "icon": "rec",
   "slots": []
+ },
+ {
+  "id": "fl2v_orbit_360",
+  "name_zh": "360 環繞（首尾同圖、可循環）",
+  "group_zh": "首尾幀",
+  "mode": "fl2v",
+  "desc_zh": "一張照片繞著拍一圈：把同一張圖同時放進首幀與尾幀，鏡頭繞滿 360 度回到原點，可無縫循環。",
+  "inputs": [
+   {
+    "key": "subject",
+    "label_zh": "主體",
+    "hint_zh": "照片裡是誰／什麼",
+    "default_en": "the person in the photo"
+   },
+   {
+    "key": "place",
+    "label_zh": "周圍環境",
+    "hint_zh": "背景要有東西可以「經過」，不然會像原地轉",
+    "default_en": "a sunlit Milanese courtyard with arcades and cafe tables"
+   },
+   {
+    "key": "sounds",
+    "label_zh": "環境聲",
+    "hint_zh": "例：街道雜音、鳥叫",
+    "default_en": "soft street ambience and distant birds"
+   }
+  ],
+  "media": {
+   "images": 2,
+   "videos": 0,
+   "audios": 0,
+   "notes_zh": "兩格都放同一張照片：圖 1＝首幀、圖 2＝尾幀（首尾同圖才會無縫循環）"
+  },
+  "seconds": 5,
+  "template_en": "integrated_multimodal_description: [Shot 1] A slow continuous 360-degree camera orbit around {subject}, the camera travels a full circle at constant speed and returns to the exact starting angle, {place} sweeping past behind and beside the subject as the view goes around, no cuts, no zoom, the subject stays centred and keeps the same pose and expression.\n\noverall_soundscape: {sounds}\n\nnon_diegetic_music: N/A",
+  "tips_zh": "① 首幀、尾幀放同一張圖。② LoRA 勾 minimax_h3_flf2v_lora_v1（360 orbit）與 minimax_h3_fl2v_turbo_4step（4 步）。③ 檔速選「快速」，步數 4 就好。",
+  "icon": "rec",
+  "slots": [
+   {
+    "slot": "first"
+   },
+   {
+    "slot": "last"
+   }
+  ]
  }
 ]
