@@ -494,7 +494,7 @@ pub async fn download(State(app): State<Shared>, Body(b): Body) -> ApiResult {
             let done: Option<super::api_models::OnPlaced> = (kind == "lora").then(|| {
                 let (db, sub, file) = (app.db.clone(), sub.clone().unwrap_or_default(), name.clone());
                 let (ms_src, ms_id, ms_path) = ("modelscope".to_string(), id.clone(), path.clone());
-                let meta_name = if sub.is_empty() { file } else { format!("{sub}\\{file}") };
+                let meta_name = if sub.is_empty() { file.clone() } else { format!("{sub}\\{file}") };
                 let mut info = Map::new();
                 info.insert("title".into(), json!(tx(&b["title"]).chars().take(200).collect::<String>()));
                 info.insert("modelId".into(), json!(id));
