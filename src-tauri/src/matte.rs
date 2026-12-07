@@ -45,7 +45,7 @@ static SESSION: OnceLock<Mutex<Option<(PathBuf, String, Session)>>> = OnceLock::
 
 fn with_session<T>(model: &Path, f: impl FnOnce(&mut Session, &str) -> Result<T, String>) -> Result<T, String> {
     // onnxruntime.dll 跟反推共用同一個載入器（tagger::init_ort 有全域快取，先叫它一次就好）
-    crate::tagger::init_ort(&model.parent().unwrap_or(model))?;
+    crate::tagger::init_ort(model.parent().unwrap_or(model))?;
     let cell = SESSION.get_or_init(|| Mutex::new(None));
     let mut guard = cell.lock().unwrap_or_else(|e| e.into_inner());
     let reload = !matches!(guard.as_ref(), Some((p, _, _)) if p == model);
