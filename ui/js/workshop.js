@@ -424,10 +424,19 @@ async function refreshSvgStatus() {
     return;
   }
   const hasModel = (svgAiState.models || []).length > 0;
+  // ComfyUI 太舊（節點包要 0.47+ 才有 comfy.text_encoders.token_stream）：裝了也載不進去，直接講清楚
+  if (svgAiState.too_old) {
+    box.textContent = `ComfyUI ${svgAiState.comfy_version} 太舊：UnlimitedSVG 節點要 0.47.1 以上（舊版少了 comfy.text_encoders.token_stream），裝了也載不進去`;
+    $("#wsSvgInstallNode").hidden = true;
+    $("#wsSvgInstallModel").hidden = true;
+    $("#wsSvgAiRun").disabled = true;
+    return;
+  }
   const bits = [];
   bits.push(svgAiState.node ? (svgAiState.restart_needed ? "節點已裝（要重開 ComfyUI）" : "節點已裝") : "還沒裝節點");
   bits.push(hasModel ? `權重：${svgAiState.models.join("、")}` : "還沒下載權重");
   bits.push(svgAiState.comfy ? "ComfyUI 連線中" : "ComfyUI 沒連線");
+  if (svgAiState.comfy_version) bits.push(`ComfyUI ${svgAiState.comfy_version}`);
   box.textContent = bits.join("・");
   $("#wsSvgInstallNode").hidden = !!svgAiState.node && !svgAiState.restart_needed;
   $("#wsSvgInstallModel").hidden = hasModel;

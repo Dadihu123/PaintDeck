@@ -130,17 +130,38 @@ fn svg_models_on_disk(app: &Shared) -> Vec<String> {
         .collect()
 }
 
+/// major.minor 比大小（ComfyUI 的版本字串像 0.46.4；比不過就當作不舊，不要亂擋）
+fn version_lt(v: &str, major: u32, minor: u32) -> bool {
+    let mut it = v.trim().split('.').filter_map(|p| p.parse::<u32>().ok());
+    match (it.next(), it.next()) {
+        (Some(a), Some(b)) => (a, b) < (major, minor),
+        _ => false,
+    }
+}
+
 pub async fn svg_status(State(app): State<Shared>) -> ApiResult {
     let node = svg_node_dir(&app).join("__init__.py").is_file();
     let models = svg_models_on_disk(&app);
     let registered = comfy_has_svg_node(&app).await;
+    // 節點包用到 comfy.text_encoders.token_stream（ComfyUI 0.47 才有）：版本太舊時就算裝了也載不進去，
+    // 直接把「為什麼」回給前端，不要讓使用者一直按重開
+    let ver = app
+        .comfy
+        .get("/system_stats")
+        .await
+        .ok()
+        .and_then(|v| v.pointer("/system/comfyui_version").and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_default();
+    let old_comfy = node && !registered && !ver.is_empty() && version_lt(&ver, 0, 47);
     ok(json!({
         "node": node,
         "models": models,
         "variants": SVG_MODELS.iter().map(|(k, f, s)| json!({"key": k, "file": f, "size": s})).collect::<Vec<_>>(),
         "comfy": app.comfy.live().online,
         // 節點剛裝好要重開 ComfyUI 才會註冊
-        "restart_needed": node && !registered,
+        "comfy_version": ver,
+        "too_old": old_comfy,
+        "restart_needed": node && !registered && !old_comfy,
     }))
 }
 
