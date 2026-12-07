@@ -745,7 +745,7 @@ fn cached(path: &Path) -> Info {
         return i.clone();
     }
     let info = info_of(path); // 讀檔不要拿著鎖
-    cache().get_or_insert_with(HashMap::new).insert(key, info);
+    cache().get_or_insert_with(HashMap::new).insert(key, info.clone());
     info
 }
 
