@@ -925,13 +925,14 @@ mod tests {
         let db = Db::open(&path).unwrap();
         db.hub_file_set("civitai", "3003945", "3463087", "Poses2_3LeggedDog.safetensors", "C:/x/a.safetensors").unwrap();
         let rows = db.hub_files().unwrap();
-        eprintln!("第一次寫入後：{rows:?}");
         assert!(rows.iter().any(|(s, m, v, _f, _p)| s == "civitai" && m == "3003945" && v == "3463087"));
         // 同一個版本再下載一次：覆蓋，不會多一筆
         db.hub_file_set("civitai", "3003945", "3463087", "Poses2_3LeggedDog.safetensors", "C:/x/b.safetensors").unwrap();
         let again = db.hub_files().unwrap();
-        eprintln!("第二次寫入後：{again:?}");
-        assert_eq!(again.iter().filter(|(m, _, _, _, _)| m == "3003945").count(), 1);
+        // 注意：filter 收的是 &&tuple，直接解構再比字串容易踩到雙層引用的坑，用索引取值最清楚
+        assert_eq!(again.len(), 1, "同一個版本第二次寫入應該是覆蓋，不是多一筆");
+        assert_eq!(again[0].1, "3003945");
+        assert_eq!(again[0].4, "C:/x/b.safetensors", "覆蓋要換成新的路徑");
         db.hub_file_drop("civitai", "3003945", "3463087", "Poses2_3LeggedDog.safetensors").unwrap();
         assert!(db.hub_files().unwrap().is_empty());
     }
