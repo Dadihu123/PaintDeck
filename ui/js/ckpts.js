@@ -66,7 +66,10 @@ async function metaSet(key, patch) {
 
 // ---------------------------------------------------------------- 顯示用的欄位
 const bare = (name) => String(name || "").replace(/\.safetensors$/i, "").split(/[\\/]/).pop();
-const titleOf = (it) => metaOf(it).title || bare(it.name);
+// 顯示名稱：自己改過的 → 檔案自己寫的名字（GGUF 的 general.name 等）→ 檔名。
+// 檔名常常是下載當下的舊名字（例如 Checkpoint Diffusion Model.gguf 其實是 Realism V2.5），
+// 有 fileTitle 才看得出來是哪顆。
+const titleOf = (it) => metaOf(it).title || it.fileTitle || bare(it.name);
 const noteOf = (it) => metaOf(it).user_note || "";
 const tagsOf = (it) => {
   const t = metaOf(it).tags;
@@ -116,7 +119,7 @@ async function load(force = false) {
   const groups = (inv.groups || []).filter((g) => g.kind === "diffusion_models" || g.kind === "checkpoints");
   items = [];
   for (const g of groups) for (const f of g.files || []) {
-    items.push({ name: f.name, key: f.name, size: f.size, root: f.root, external: !!f.external, family: f.family || "", sub: f.sub || "", kind: g.kind });
+    items.push({ name: f.name, key: f.name, size: f.size, root: f.root, external: !!f.external, family: f.family || "", sub: f.sub || "", kind: g.kind, fileTitle: f.file_title || "" });
   }
   // 備忘：一次讀完（一個請求，不管有幾顆模型）
   await loadMetas();

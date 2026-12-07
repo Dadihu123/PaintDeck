@@ -71,10 +71,13 @@ pub fn label(family: &str) -> &'static str {
 }
 
 /// 檔案判斷結果：家族＋（SDXL 才有的）子標籤
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Info {
     family: &'static str,
     sub: Option<&'static str>,
+    /// 檔案自己寫的名稱（GGUF 的 general.name／safetensors 的 modelspec.title）。
+    /// 檔名可能是下載當下的舊名字（例如 "Checkpoint Diffusion Model.gguf"），這個才是作者取的名字
+    title: Option<String>,
     /// LTX 影片模型／LoRA（family 是 other）
     ltx: bool,
     /// MiniMax H3 影片模型／LoRA（family 是 other）
@@ -84,6 +87,7 @@ struct Info {
 const NO_INFO: Info = Info {
     family: OTHER,
     sub: None,
+    title: None,
     ltx: false,
     h3: false,
 };
@@ -286,6 +290,7 @@ fn gguf_header(path: &Path) -> io::Result<Header> {
             match key.as_str() {
                 "general.architecture" => h.meta.gguf_arch = v,
                 "general.name" => h.meta.title = v,
+                "general.description" => h.meta.desc = v,
                 _ => {}
             }
         } else {
@@ -704,12 +709,20 @@ fn info_of(path: &Path) -> Info {
         return NO_INFO;
     };
     let mut family = classify_with(&h.keys, Some(&h.meta));
-    // GGUF 以前一律是 other：只開放新的四個家族，Anima／Qwen／MOSS 的 GGUF 維持 other
-    if is_gguf(path) && !matches!(family, SD15 | SDXL | FLUX | SD3) {
-        family = OTHER;
+    // GGUF 以前一律是 other：只開放新的四個家族，Anima／Qwen／MOSS 的 GGUF 維持 other。
+    // 2026-12-08：Krea 2 的 GGUF 也放行——它的張量命名跟 MOSS 撞在一起（layers.N.proj.qkv），
+    // 靠檔頭的 general.description 認（社群轉檔會寫「a Krea 2 checkpoint」）
+    if is_gguf(path) {
+        if h.meta.desc.contains("krea 2") || h.meta.desc.contains("krea2") {
+            family = KREA2;
+        }
+        if !matches!(family, SD15 | SDXL | FLUX | SD3 | KREA2) {
+            family = OTHER;
+        }
     }
     Info {
         family,
+        title: (!h.meta.title.is_empty()).then(|| h.meta.title.clone()),
         sub: if family == SDXL {
             sub_of(&h.meta)
         } else {
@@ -729,7 +742,7 @@ fn cached(path: &Path) -> Info {
     };
     let key = (path.to_path_buf(), mtime);
     if let Some(i) = cache().get_or_insert_with(HashMap::new).get(&key) {
-        return *i;
+        return i.clone();
     }
     let info = info_of(path); // 讀檔不要拿著鎖
     cache().get_or_insert_with(HashMap::new).insert(key, info);
@@ -788,6 +801,17 @@ pub fn missing_model(roots: &[PathBuf], name: &str) -> Option<String> {
     (!name.is_empty() && resolve(roots, name).is_none()).then(|| {
         format!("找不到模型檔「{name}」：ComfyUI 的模型資料夾裡沒有這個檔。剛開站的話等幾秒再按一次；還是不行就到模型選單重選一次，或確認檔案還在")
     })
+}
+
+/// 檔案自己寫的名稱（GGUF 的 general.name 等）；沒有就 None。模型頁拿來當顯示名稱，
+/// 檔名是下載當下的舊名字時（例如 "Checkpoint Diffusion Model.gguf"）才分得清是哪顆
+pub fn title_of(roots: &[PathBuf], name: &str) -> Option<String> {
+    resolve(roots, name).and_then(|p| title_at(&p))
+}
+
+/// 同上，但直接給路徑（模型總覽已經有路徑了，不用再從 roots 找一次）
+pub fn title_at(path: &Path) -> Option<String> {
+    cached(path).title
 }
 
 pub fn family_of(roots: &[PathBuf], name: &str) -> &'static str {
@@ -1817,6 +1841,36 @@ mod tests {
         o
     }
 
+
+    /// 帶 general.name／general.description 的 GGUF（社群轉檔會寫「a Krea 2 checkpoint」這種說明）
+    fn gguf_desc(name: &str, desc: &str, tensors: &[&str]) -> Vec<u8> {
+        let mut o = b"GGUF".to_vec();
+        o.extend(3u32.to_le_bytes());
+        o.extend((tensors.len() as u64).to_le_bytes());
+        o.extend(5u64.to_le_bytes());
+        for (k, v) in [("general.architecture", "qwen_image"), ("general.name", name), ("general.description", desc)] {
+            gstr(&mut o, k);
+            o.extend(8u32.to_le_bytes());
+            gstr(&mut o, v);
+        }
+        gstr(&mut o, "general.alignment");
+        o.extend(4u32.to_le_bytes());
+        o.extend(32u32.to_le_bytes());
+        gstr(&mut o, "tokenizer.tokens");
+        o.extend(9u32.to_le_bytes());
+        o.extend(8u32.to_le_bytes());
+        o.extend(0u64.to_le_bytes());
+        for t in tensors {
+            gstr(&mut o, t);
+            o.extend(2u32.to_le_bytes());
+            o.extend(64u64.to_le_bytes());
+            o.extend(64u64.to_le_bytes());
+            o.extend(8u32.to_le_bytes());
+            o.extend(0u64.to_le_bytes());
+        }
+        o
+    }
+
     #[test]
     fn gguf_detection() {
         let flux = Tmp::new(
@@ -1879,6 +1933,25 @@ mod tests {
             detect(Tmp::new("cut.gguf", &full[..full.len() / 2]).path()),
             OTHER
         );
+    }
+
+
+    /// Krea 2 轉成的 GGUF（2026-12-08 使用者下載的那顆）：張量命名跟 MOSS 撞在一起，
+    /// 靠 general.description 認；檔名是舊名字時模型頁要用 general.name 顯示
+    #[test]
+    fn krea2_gguf_from_description_and_title() {
+        let f = Tmp::new(
+            "Checkpoint Diffusion Model.gguf",
+            &gguf_desc(
+                "Realism By Stable Yogi Moss V2.5 Extended Q4_0 C97",
+                "Realism V2.5 (Q4_0) — a Krea 2 checkpoint by Stable Yogi",
+                &["layers.0.proj.qkv.weight", "shared_block_modulation.weight"],
+            ),
+        );
+        assert_eq!(detect(f.path()), KREA2, "描述寫 Krea 2 就要認成 Krea 2");
+        assert_eq!(title_at(f.path()).as_deref(), Some("Realism By Stable Yogi Moss V2.5 Extended Q4_0 C97"));
+        // 沒有那段描述的 qwen_image GGUF 還是 other（不能把一般 Qwen-Image 誤認成 Krea 2）
+        assert_eq!(detect(Tmp::new("plain.gguf", &gguf_desc("Qwen Image", "plain qwen image", &["some.tensor"])).path()), OTHER);
     }
 
     #[test]

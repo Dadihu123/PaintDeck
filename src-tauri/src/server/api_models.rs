@@ -223,6 +223,8 @@ pub async fn inventory(State(app): State<Shared>) -> ApiResult {
                 for f in files.iter_mut() {
                     let p = Path::new(f["root"].as_str().unwrap_or("")).join(f["name"].as_str().unwrap_or(""));
                     f["family"] = json!(families::detect(&p));
+                    // 檔案自己寫的名字（GGUF 的 general.name）：檔名是下載當下的舊名字時，模型頁才分得清
+                    f["file_title"] = json!(families::title_at(&p));
                     // SDXL 再細分 Pony／Illustrious／NoobAI（看檔頭 metadata，看不出來就是 null）
                     f["sub"] = json!(families::sublabel(&p));
                 }
