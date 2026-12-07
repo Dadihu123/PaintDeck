@@ -155,7 +155,13 @@ fn installed_keys(app: &Shared) -> HashSet<String> {
             out.insert(format!("{source}:{model}:{ver}"));
         }
     }
-    for (_name, m) in app.db.lora_meta().unwrap_or_default() {
+    // LoRA 資訊也記了 modelId／versionId（下載時寫的）：檔名被改過、搬到子資料夾時靠這個認。
+    // 但資訊會留在資料庫裡（檔案刪了、搬到待刪除也還在），所以要先確認檔案真的還在，不然會誤判成「已安裝」。
+    let lora_roots = app.paths.lora_roots();
+    for (name, m) in app.db.lora_meta().unwrap_or_default() {
+        if crate::families::resolve(&lora_roots, &name).is_none() {
+            continue;
+        }
         let id = m.get("modelId").or_else(|| m.get("model_id")).and_then(Value::as_i64);
         let vid = m.get("versionId").or_else(|| m.get("version_id")).and_then(Value::as_i64);
         if let (Some(a), Some(b)) = (id, vid) {
