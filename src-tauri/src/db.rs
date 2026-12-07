@@ -925,10 +925,12 @@ mod tests {
         let db = Db::open(&path).unwrap();
         db.hub_file_set("civitai", "3003945", "3463087", "Poses2_3LeggedDog.safetensors", "C:/x/a.safetensors").unwrap();
         let rows = db.hub_files().unwrap();
+        eprintln!("第一次寫入後：{rows:?}");
         assert!(rows.iter().any(|(s, m, v, _f, _p)| s == "civitai" && m == "3003945" && v == "3463087"));
         // 同一個版本再下載一次：覆蓋，不會多一筆
         db.hub_file_set("civitai", "3003945", "3463087", "Poses2_3LeggedDog.safetensors", "C:/x/b.safetensors").unwrap();
         let again = db.hub_files().unwrap();
+        eprintln!("第二次寫入後：{again:?}");
         assert_eq!(again.iter().filter(|(m, _, _, _, _)| m == "3003945").count(), 1);
         db.hub_file_drop("civitai", "3003945", "3463087", "Poses2_3LeggedDog.safetensors").unwrap();
         assert!(db.hub_files().unwrap().is_empty());
