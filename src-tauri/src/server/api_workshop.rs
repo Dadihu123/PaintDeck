@@ -152,7 +152,8 @@ pub async fn svg_status(State(app): State<Shared>) -> ApiResult {
         .ok()
         .and_then(|v| v.pointer("/system/comfyui_version").and_then(Value::as_str).map(str::to_owned))
         .unwrap_or_default();
-    let old_comfy = node && !registered && !ver.is_empty() && version_lt(&ver, 0, 47);
+    // 不用等節點裝上去才判斷：版本不夠時那包永遠載不進去，直接先講
+    let old_comfy = !registered && !ver.is_empty() && version_lt(&ver, 0, 47);
     ok(json!({
         "node": node,
         "models": models,
