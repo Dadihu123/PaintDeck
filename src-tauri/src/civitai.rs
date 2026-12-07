@@ -586,6 +586,15 @@ impl Civitai {
                 self.broadcast(&st);
             })
             .await?;
+            // 記一筆「這個版本的這個檔下載好了」：只靠檔名比對的話，上游改名或我們以前用標題命名就認不出來
+            let vid = v["id"].as_i64().map(|i| i.to_string()).unwrap_or_default();
+            let _ = self.db.hub_file_set(
+                "civitai",
+                &model_id.to_string(),
+                &vid,
+                &name,
+                &dest.to_string_lossy(),
+            );
         }
         // 觸發詞、說明、預覽圖（尺度最低的那張）
         let mut imgs: Vec<&Value> = v["images"]
@@ -633,8 +642,16 @@ impl Civitai {
             .as_array()
             .map(|t| t.iter().take(8).cloned().collect())
             .unwrap_or_default();
+        // 顯示名稱（2026-12-08）：原本只寫模型名，版本名要靠前端下載完再補；前端那次 diff 有時抓不到，
+        // 就留下「只有模型名」的標題（使用者回報過）。這裡直接寫成「模型名 · 版本名」，以伺服器為準。
+        let vname = v["name"].as_str().unwrap_or("").trim().to_string();
+        let title = if vname.is_empty() || vname.eq_ignore_ascii_case("default") {
+            m["name"].clone()
+        } else {
+            json!(format!("{} · {}", m["name"].as_str().unwrap_or("").trim(), vname))
+        };
         for (k, val) in [
-            ("title", m["name"].clone()),
+            ("title", title),
             ("modelId", m["id"].clone()),
             ("versionId", v["id"].clone()),
             ("version", v.get("name").cloned().unwrap_or(Value::Null)),

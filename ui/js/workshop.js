@@ -40,6 +40,103 @@ const TOOLS = [
 
 const FRAME_SRC = "/static/workshop/pixel-art-lighter.html";
 
+// ---------------------------------------------------------------- 像素法線中文化（2026-12-08）
+// 使用者回報「像素法線還是純英文」。工具的 HTML 是 Pixel Art Lighter v3.6.1 原檔（MIT），
+// 不去動它的原始碼，改成同源 iframe 載好後套一層文字對照：換掉文字節點與 title/aria-label，
+// 再用 MutationObserver 顧到後來才長出來的東西（對話框、提示、版本紀錄）。
+const ZH = {
+  "Albedo": "原圖（反照率）",
+  "Normal": "法線圖",
+  "Light Mask": "光照遮罩",
+  "Browse": "瀏覽…",
+  "Remove": "移除",
+  "Create": "產生",
+  "Modify": "調整",
+  "Export": "匯出",
+  "View": "檢視",
+  "Final": "最終效果",
+  "Light Color": "光源顏色",
+  "Light Cursor": "光源跟隨",
+  "Follow Mouse": "跟隨滑鼠",
+  "BG Color": "背景色",
+  "Detect BG": "自動偵測背景",
+  "Hide BG": "隱藏背景",
+  "Brightness": "亮度",
+  "Falloff": "衰減",
+  "Height": "高度",
+  "Ambient": "環境光",
+  "Advanced": "進階",
+  "Changelog": "版本紀錄",
+  "Fit": "適應視窗",
+  "Apply": "套用",
+  "Cancel": "取消",
+  "Create Normal Map": "產生法線圖",
+  "Normal Strength": "法線強度",
+  "Average Angle": "平均角度",
+  "Merge Outlines": "合併外框",
+  "Outline": "外框",
+  "Outline Strength": "外框強度",
+  "Pixel Art Lighter": "像素法線工具",
+  "Select the Albedo image to use.": "請先選一張原圖（Albedo）。",
+  "Load Albedo Image": "載入原圖",
+  "No file selected": "還沒選檔案",
+  "Reset": "重設",
+  "Reset All": "全部重設",
+  "Save": "儲存",
+  "OK": "確定",
+};
+// 長的優先換（"Light Mask" 不能被 "Light" 先吃掉）
+const ZH_KEYS = Object.keys(ZH).sort((a, b) => b.length - a.length);
+const ZH_MAP = new Map(ZH_KEYS.map((k) => [k.trim(), ZH[k]]));
+
+function zhText(s) {
+  const t = s.trim();
+  if (!t) return null;
+  if (ZH_MAP.has(t)) return ZH_MAP.get(t);
+  // 大小寫不敏感（工具裡有些標題是全大寫）
+  const low = t.toLowerCase();
+  for (const [k, v] of ZH_MAP) if (k.toLowerCase() === low) return v;
+  return null;
+}
+
+function translateTree(root) {
+  const doc = root.ownerDocument || root;
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const jobs = [];
+  while (walker.nextNode()) {
+    const n = walker.currentNode;
+    const rep = zhText(n.nodeValue);
+    if (rep && n.nodeValue.trim() === n.nodeValue.trim()) jobs.push([n, n.nodeValue.replace(n.nodeValue.trim(), rep)]);
+  }
+  for (const [n, v] of jobs) n.nodeValue = v;
+  for (const el2 of root.querySelectorAll?.("[title],[aria-label],[placeholder]") || []) {
+    for (const attr of ["title", "aria-label", "placeholder"]) {
+      const cur = el2.getAttribute(attr);
+      const rep = cur && zhText(cur);
+      if (rep) el2.setAttribute(attr, rep);
+    }
+  }
+}
+
+function localizeFrame(win) {
+  const doc = win.document;
+  const run = () => { try { translateTree(doc.body); } catch { /* 還沒長好，等 observer */ } };
+  run();
+  // 動態內容（對話框、hover 提示）用 observer 補；自己改自己會再觸發一次，靠 zhText 查不到就停
+  const mo = new win.MutationObserver((muts) => {
+    for (const m of muts) {
+      for (const n of m.addedNodes) {
+        if (n.nodeType === 1) translateTree(n);
+        else if (n.nodeType === 3) {
+          const rep = zhText(n.nodeValue);
+          if (rep) n.nodeValue = n.nodeValue.replace(n.nodeValue.trim(), rep);
+        }
+      }
+    }
+  });
+  mo.observe(doc.body, { childList: true, subtree: true });
+}
+
 let cur = "normal";
 let loaded = false;          // iframe src 設過沒
 let hooked = false;          // 橋接掛好沒
@@ -119,7 +216,11 @@ export function show() {
   if (!loaded) {
     loaded = true;
     $("#wsFrame").src = FRAME_SRC;
-    $("#wsFrame").addEventListener("load", () => { hooked = false; hook(); });
+    $("#wsFrame").addEventListener("load", () => {
+      hooked = false;
+      try { localizeFrame($("#wsFrame").contentWindow); } catch { /* 同源，保險用 */ }
+      hook();
+    });
   }
 }
 

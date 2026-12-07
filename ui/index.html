@@ -2014,7 +2014,18 @@
 </div></div>
 <div class="modal" id="lightbox" hidden>
   <div class="lb-body">
-    <div class="lb-img"><img id="lbImg" alt=""><video id="lbVid" controls loop playsinline hidden></video><button class="nav prev" id="lbPrev" type="button" aria-label="上一張">‹</button><button class="nav next" id="lbNext" type="button" aria-label="下一張">›</button></div>
+    <div class="lb-img">
+      <div class="lb-stage" id="lbStage"><img id="lbImg" alt=""><video id="lbVid" controls loop playsinline hidden></video></div>
+      <button class="nav prev" id="lbPrev" type="button" aria-label="上一張">‹</button><button class="nav next" id="lbNext" type="button" aria-label="下一張">›</button>
+      <!-- 縮放（2026-12-08）：放大／縮小／還原＋百分比滑桿，最大 500%；放大後可以拖著看 -->
+      <div class="lb-zoom" id="lbZoomBar">
+        <button class="minikey" id="lbZoomOut" type="button" title="縮小（也可以滑鼠滾輪）" aria-label="縮小">－</button>
+        <input type="range" id="lbZoomRange" min="10" max="500" step="5" value="100" aria-label="縮放百分比" title="縮放 10%～500%">
+        <button class="minikey" id="lbZoomIn" type="button" title="放大（也可以滑鼠滾輪）" aria-label="放大">＋</button>
+        <button class="minikey" id="lbZoomReset" type="button" title="還原成 100%" aria-label="還原">還原</button>
+        <span class="lb-zoom-pct" id="lbZoomPct">100%</span>
+      </div>
+    </div>
     <aside class="lb-side">
       <div class="row between"><b id="lbTitle"></b><button class="minikey red" data-close data-ic="power" type="button" aria-label="關閉"></button></div>
       <div class="meta" id="lbMeta"></div>

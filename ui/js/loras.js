@@ -183,7 +183,11 @@ export function hoverPreview(target, l) {
     const url = l && previewUrl(l);
     hide();
     if (!url) return;
-    const W = 200, H = 280, r = target.getBoundingClientRect();
+    // 2026-12-08：原本 200×280，XY 網格拼起來的預覽完全看不清。改成跟視窗成比例的大圖
+    // （最寬 520px、最高 72vh；視窗窄的時候自己縮），左右放不下就翻到另一邊
+    const W = Math.round(Math.min(520, Math.max(260, innerWidth * 0.42)));
+    const H = Math.round(Math.min(innerHeight * 0.72, Math.max(320, innerHeight * 0.6)));
+    const r = target.getBoundingClientRect();
     const left = r.left - W - 12 >= 8 ? r.left - W - 12 : Math.min(r.right + 12, innerWidth - W - 8);
     const top = Math.max(8, Math.min(r.top, innerHeight - H - 8));
     const img = el("img", { src: url, alt: "" });

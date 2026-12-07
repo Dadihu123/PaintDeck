@@ -75,6 +75,7 @@ export function init() {
   // 燈箱
   F("lbPrev").onclick = () => step(-1);
   F("lbNext").onclick = () => step(1);
+  lbZoomInit();
   document.addEventListener("keydown", onKey);
   for (const box of ["#lbActions", "#lbTrashActions"]) $(box).addEventListener("click", lbAction);
 
@@ -444,7 +445,7 @@ function onKey(e) {
 }
 
 // ---------------------------------------------------------------- 燈箱
-export function openLightbox(list, i, gal = false) { lb = { list, i, gal }; renderLb(); openModal("#lightbox"); }
+export function openLightbox(list, i, gal = false) { lb = { list, i, gal }; lbZoomReset(); renderLb(); openModal("#lightbox"); }
 export function openLightboxRecord(rec, list) { const l = list?.length ? list : [rec]; openLightbox(l, Math.max(0, l.findIndex((x) => x.id === rec.id))); }
 
 async function step(d) {
@@ -514,6 +515,73 @@ async function copyMeta(rec, all) {
   } catch (e) { toast("複製失敗：" + e.message, "err"); }
 }
 
+// ---------------------------------------------------------------- 燈箱縮放／拖曳（2026-12-08）
+// 需求：放大／縮小／還原三個按鈕＋百分比滑桿，最大 500%；放大之後可以拖著看細節。
+// 做法是對 <img> 下 transform: translate(x,y) scale(s)，容器 overflow:hidden，所以拖多遠都不會撐破版面。
+const LZ = { s: 1, x: 0, y: 0, drag: null };
+
+function lbApplyZoom() {
+  const img = F("lbImg");
+  if (!img) return;
+  LZ.s = Math.min(5, Math.max(0.1, LZ.s));
+  // 100% 以下（縮小）不需要位移，直接置中；放大才讓它自由拖
+  if (LZ.s <= 1) { LZ.x = 0; LZ.y = 0; }
+  img.style.transform = `translate(${LZ.x}px, ${LZ.y}px) scale(${LZ.s})`;
+  img.style.cursor = LZ.s > 1 ? "grab" : "auto";
+  const pct = Math.round(LZ.s * 100);
+  const r = F("lbZoomRange");
+  if (r) r.value = String(Math.min(500, Math.max(10, pct)));
+  F("lbZoomPct").textContent = `${pct}%`;
+  F("lbStage")?.classList.toggle("zoomed", LZ.s > 1);
+}
+
+export function lbZoomReset() {
+  LZ.s = 1; LZ.x = 0; LZ.y = 0;
+  lbApplyZoom();
+}
+
+function lbZoomBy(f) {
+  // 以圖片中心為基準縮放：先把位移按比例縮回來，視覺上才不會亂跳
+  const k = LZ.s * f;
+  const ratio = k / LZ.s;
+  LZ.s = k;
+  LZ.x *= ratio; LZ.y *= ratio;
+  lbApplyZoom();
+}
+
+function lbZoomInit() {
+  if (lbZoomInit.done) return;
+  lbZoomInit.done = true;
+  F("lbZoomIn").onclick = () => lbZoomBy(1.25);
+  F("lbZoomOut").onclick = () => lbZoomBy(0.8);
+  F("lbZoomReset").onclick = () => lbZoomReset();
+  F("lbZoomRange").oninput = (e) => { LZ.s = (+e.target.value || 100) / 100; lbApplyZoom(); };
+  const stage = F("lbStage");
+  // 滾輪縮放（只在這張圖上，不干擾外層捲動）
+  stage.addEventListener("wheel", (e) => {
+    if (F("lbImg").hidden) return;
+    e.preventDefault();
+    lbZoomBy(e.deltaY < 0 ? 1.12 : 1 / 1.12);
+  }, { passive: false });
+  // 拖曳看圖
+  stage.addEventListener("pointerdown", (e) => {
+    if (LZ.s <= 1 || e.button !== 0) return;
+    LZ.drag = { x: e.clientX - LZ.x, y: e.clientY - LZ.y };
+    stage.setPointerCapture?.(e.pointerId);
+    F("lbImg").style.cursor = "grabbing";
+  });
+  stage.addEventListener("pointermove", (e) => {
+    if (!LZ.drag) return;
+    LZ.x = e.clientX - LZ.drag.x;
+    LZ.y = e.clientY - LZ.drag.y;
+    lbApplyZoom();
+  });
+  const stop = () => { LZ.drag = null; lbApplyZoom(); };
+  stage.addEventListener("pointerup", stop);
+  stage.addEventListener("pointercancel", stop);
+  stage.addEventListener("pointerleave", () => { if (LZ.drag) stop(); });
+}
+
 async function renderLb() {
   const rec = lb.list[lb.i];
   const trash = inTrash();
@@ -523,7 +591,7 @@ async function renderLb() {
   F("lbImg").hidden = vid;
   F("lbVid").hidden = !vid;
   if (vid) { F("lbImg").removeAttribute("src"); F("lbVid").src = `/img/${rec.id}`; F("lbVid").play().catch(() => {}); }
-  else { F("lbVid").pause(); F("lbVid").removeAttribute("src"); F("lbImg").src = `/img/${rec.id}`; }
+  else { F("lbVid").pause(); F("lbVid").removeAttribute("src"); F("lbImg").src = `/img/${rec.id}`; lbZoomReset(); }
   F("lbImg").classList.toggle("alpha", rec.mode === "rembg");  // 去背的透明圖墊棋盤格（play.css）
   for (const a of IMAGE_ONLY_ACTS) $$(`#lbActions [data-act="${a}"]`).forEach((b) => (b.hidden = vid));
   for (const a of VIDEO_ONLY_ACTS) $$(`#lbActions [data-act="${a}"]`).forEach((b) => (b.hidden = !vid));

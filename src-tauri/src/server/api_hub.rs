@@ -145,6 +145,27 @@ pub async fn sources(State(app): State<Shared>) -> ApiResult {
     }))
 }
 
+/// 已經下載過的「來源:模型:版本」（DB 的 hub_files ＋ LoRA 資訊裡的 modelId/versionId）。
+/// 檔名比對不夠用：上游改過檔名、或我們以前用標題命名時，明明有的版本會被當成沒下載。
+fn installed_keys(app: &Shared) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for (source, model, ver, _file, path) in app.db.hub_files().unwrap_or_default() {
+        // 有記路徑的要確認檔案還在（使用者可能自己刪了）；空路徑＝手動標記
+        if path.is_empty() || Path::new(&path).is_file() {
+            out.insert(format!("{source}:{model}:{ver}"));
+        }
+    }
+    for (name, m) in app.db.lora_meta().unwrap_or_default() {
+        let _ = &name;
+        let id = m.get("modelId").or_else(|| m.get("model_id")).and_then(Value::as_i64);
+        let vid = m.get("versionId").or_else(|| m.get("version_id")).and_then(Value::as_i64);
+        if let (Some(a), Some(b)) = (id, vid) {
+            out.insert(format!("civitai:{a}:{b}"));
+        }
+    }
+    out
+}
+
 /// 這台電腦已經有的模型檔名（小寫）：loras、主模型、VAE、文字編碼器的資料夾（含外部模型資料夾），最多往下看 4 層
 fn installed(app: &Shared) -> HashSet<String> {
     let models = app.paths.comfy_root.join("models");
@@ -185,9 +206,14 @@ fn civitai_modelish(f: &Value) -> bool {
 /// 每筆（和每個版本）標上 installed。
 /// 版本層級＝這個版本的「模型檔」全部都在（不是只看 primary）：同一個版本常同時有 bf16 與 int8，
 /// 只裝了 int8 就標成已安裝的話，想換 bf16 的人會被擋住（使用者實測回報）。
-fn mark_installed(items: &mut [Value], have: &HashSet<String>) {
+fn mark_installed(items: &mut [Value], have: &HashSet<String>, keys: &HashSet<String>) {
     for it in items.iter_mut() {
         let mut any = false;
+        // 「來源:模型編號」先抓好：下面 vs 會可變借用 it，不能在裡面再讀 it
+        let (src, mid) = (
+            it["source"].as_str().unwrap_or("").to_string(),
+            it["id"].as_i64().map(|i| i.to_string()).or_else(|| it["id"].as_str().map(str::to_owned)).unwrap_or_default(),
+        );
         if let Some(vs) = it["versions"].as_array_mut() {
             for v in vs.iter_mut() {
                 // 先用不可變借用算出每個檔案的狀態，再可變寫回（借用不能重疊）
@@ -223,8 +249,13 @@ fn mark_installed(items: &mut [Value], have: &HashSet<String>) {
                         f["installed"] = json!(per_file.get(k).copied().unwrap_or(false));
                     }
                 }
+                // 索引說這個版本下載過，就算檔名對不上也算已安裝（上游改名、舊版用標題命名都涵蓋）
+                let key_hit = {
+                    let vid = v["id"].as_i64().map(|x| x.to_string()).or_else(|| v["id"].as_str().map(str::to_owned)).unwrap_or_default();
+                    !mid.is_empty() && !vid.is_empty() && keys.contains(&format!("{src}:{mid}:{vid}"))
+                };
                 // installed＝至少一個（介面要看得到「已有」）；partial＝只有一部分（例如只有 int8）
-                let hit = present > 0;
+                let hit = present > 0 || key_hit;
                 let all = total > 0 && present == total;
                 v["installed"] = json!(hit);
                 v["installed_all"] = json!(all);
@@ -283,8 +314,9 @@ pub async fn search(State(app): State<Shared>, Query(m): Query<HashMap<String, S
     if kind != "workflow" {
         let a = app.clone();
         let have = blocking(move || installed(&a)).await;
+        let keys = installed_keys(&app);
         if let Some(items) = out["items"].as_array_mut() {
-            mark_installed(items, &have);
+            mark_installed(items, &have, &keys);
         }
     }
     ok(out)
@@ -433,8 +465,20 @@ pub async fn download(State(app): State<Shared>, Body(b): Body) -> ApiResult {
                 return Err(bad("C 站的下載網址不對"));
             }
             let key = crate::settings::civitai_key(&crate::settings::load(&app.paths.settings));
+            // 下載完成 → 記索引（檔名之後被改、被移到子資料夾都還認得這個版本）
+            let (db, src, mid, vid, fname) = (
+                app.db.clone(),
+                "civitai".to_string(),
+                (model_id).to_string(),
+                b["version"].as_i64().map(|i| i.to_string()).unwrap_or_default(),
+                name.clone(),
+            );
+            let done: super::api_models::OnPlaced = Box::new(move |res: &Value| {
+                let path = res["path"].as_str().unwrap_or("");
+                let _ = db.hub_file_set(&src, &mid, &vid, &fname, path);
+            });
             let k = super::api_models::Known { url, name, size, sha256: sha, kind: class, sub: None, bearer: Some(key).filter(|k| !k.is_empty()), cookie: None };
-            ok(json!({"ok": true, "via": "models", "id": super::api_models::download_known(&app, k, None)}))
+            ok(json!({"ok": true, "via": "models", "id": super::api_models::download_known(&app, k, Some(done))}))
         }
         "modelscope" => {
             if !mh::ms_id_ok(&id) {
@@ -449,6 +493,7 @@ pub async fn download(State(app): State<Shared>, Body(b): Body) -> ApiResult {
             // LoRA：歸位後存 LoRA 資訊（觸發詞、底模、來源網址），LoRA 庫、家族判斷才看得到
             let done: Option<super::api_models::OnPlaced> = (kind == "lora").then(|| {
                 let (db, sub, file) = (app.db.clone(), sub.clone().unwrap_or_default(), name.clone());
+                let (ms_src, ms_id, ms_path) = ("modelscope".to_string(), id.clone(), path.clone());
                 let meta_name = if sub.is_empty() { file } else { format!("{sub}\\{file}") };
                 let mut info = Map::new();
                 info.insert("title".into(), json!(tx(&b["title"]).chars().take(200).collect::<String>()));
@@ -458,7 +503,8 @@ pub async fn download(State(app): State<Shared>, Body(b): Body) -> ApiResult {
                 info.insert("base_model".into(), json!(mh::meta_base(fam.as_deref()).unwrap_or(base.as_str())));
                 let triggers: Vec<Value> = b["triggers"].as_array().into_iter().flatten().filter_map(Value::as_str).take(20).map(|s| json!(s.chars().take(200).collect::<String>())).collect();
                 info.insert("triggers".into(), json!(triggers));
-                Box::new(move |_res: &Value| {
+                Box::new(move |res: &Value| {
+                    let _ = db.hub_file_set(&ms_src, &ms_id, &ms_path, &file, res["path"].as_str().unwrap_or(""));
                     let mut meta = db.lora_meta().ok().and_then(|m| m.get(&meta_name).and_then(Value::as_object).cloned()).unwrap_or_default();
                     meta.extend(info);
                     meta.entry("strength").or_insert(json!(0.8));
@@ -704,9 +750,14 @@ mod tests {
         assert!(civitai_url_ok("https://civitai.com/api/download/models/123?type=VAE"));
         assert!(!civitai_url_ok("https://evil.com/api/download/models/1") && !civitai_url_ok("http://civitai.com/api/download/models/1"));
         let have: HashSet<String> = ["cute.safetensors".to_string()].into_iter().collect();
-        let mut items = vec![json!({"versions": [{"files": [{"name": "Cute.safetensors", "primary": true}]}, {"files": [{"name": "x.safetensors", "primary": true}]}]})];
-        mark_installed(&mut items, &have);
+        let mut items = vec![json!({"id": 7, "source": "civitai", "versions": [{"id": 1, "files": [{"name": "Cute.safetensors", "primary": true}]}, {"id": 2, "files": [{"name": "x.safetensors", "primary": true}]}]})];
+        mark_installed(&mut items, &have, &HashSet::new());
         assert_eq!((items[0]["installed"].as_bool(), items[0]["versions"][1]["installed"].as_bool()), (Some(true), Some(false)));
+        // 檔名完全對不上，但索引說這個版本下載過（上游改名、舊版用標題命名）：還是要標成已安裝
+        let keys: HashSet<String> = ["civitai:7:2".to_string()].into_iter().collect();
+        let mut items2 = vec![json!({"id": 7, "source": "civitai", "versions": [{"id": 2, "files": [{"name": "renamed.safetensors", "primary": true}]}]})];
+        mark_installed(&mut items2, &HashSet::new(), &keys);
+        assert_eq!(items2[0]["versions"][0]["installed"].as_bool(), Some(true), "索引命中要看得到已安裝");
     }
 
     #[test]

@@ -56,6 +56,14 @@ pub async fn state(State(app): State<Shared>) -> ApiResult {
     let (unet_roots, lora_roots) = (p.unet_roots(), p.lora_roots());
     // SDXL 是整包 checkpoint（CheckpointLoaderSimple 的清單）：判得出 SDXL 的併進主模型清單，生成頁選單才列得到。
     // 其他 checkpoint（SAM3、SDPose、LTX 整包檔…）不列；外部資料夾同時算主模型資料夾的，同名只列一次
+    // GGUF 量化主模型（2026-12-08）：UNETLoader 的清單不含 .gguf，要另外從 UnetLoaderGGUF 拉
+    for n in app.comfy.options("UnetLoaderGGUF", "unet_name").await.unwrap_or_default() {
+        if let Some(n) = n.as_str() {
+            if !unets.iter().any(|x| x == n) {
+                unets.push(n.to_string());
+            }
+        }
+    }
     for n in names("ckpts") {
         if !unets.contains(&n) && families::family_of(&unet_roots, &n) == families::SDXL {
             unets.push(n);

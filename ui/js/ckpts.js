@@ -204,7 +204,20 @@ function card(it) {
         el("button", { class: "btn sm", type: "button", title: "挑一張圖當這顆模型的伴生圖：上傳，或從圖庫挑", onclick: () => pickPreview(it) }, "換伴生圖"),
         el("button", { class: "btn sm", type: "button", title: canGenerate(it) ? "開生成頁的「模型預設」：步數、CFG、尺寸…切到這顆時自動套用" : "這顆不在生成頁的模型選單裡", disabled: !canGenerate(it), onclick: () => defaultsFor(it) }, "預設參數"),
         el("button", { class: "btn sm", type: "button", title: it.root, onclick: () => reveal(it) }, "開資料夾"),
+        // 刪除（2026-12-08 使用者要的）：跟 LoRA 一樣搬到「待刪除\模型」，不是直接刪掉，後悔還撈得回來
+        el("button", { class: "btn sm", type: "button", title: "搬到「待刪除\\模型」（不是直接刪掉，後悔還撈得回來）", onclick: () => remove(it) }, "刪除"),
         el("button", { class: "icon", type: "button", title: "收藏", "aria-label": "收藏", onclick: () => toggleFav(it) }, favOf(it) ? "★" : "☆"))));
+}
+
+async function remove(it) {
+  if (!confirm(`要把「${titleOf(it)}」搬到「待刪除\\模型」嗎？\n檔案：${it.root}${it.root.includes("/") ? "/" : "\\"}${it.name}\n（不是直接刪掉，之後還能從資料夾撈回來）`)) return;
+  try {
+    const r = await api("/api/models/delete", { json: { root: it.root, name: it.name, trash: true } });
+    toast(r.moved_to ? `已搬到 ${r.moved_to}` : "已移到待刪除", "ok");
+    load(true);
+  } catch (e) {
+    toast(`刪除失敗：${e.message}`, "err");
+  }
 }
 
 function phName(it) {

@@ -416,11 +416,21 @@ pub async fn delete(State(app): State<Shared>, Body(body): Body) -> ApiResult {
     };
     let (root, name, comfyui) = (root.to_owned(), name.to_owned(), app.paths.comfy_root.clone());
     let meta_key = name.clone();
+    // trash=true：移到「待刪除\模型」（跟 LoRA 一樣，後悔還撈得回來）；否則照舊直接刪檔
+    let trash = body["trash"].as_bool().unwrap_or(false);
+    let trash_dir = app.paths.root.join("待刪除").join("模型");
     let _g = DIRS_LOCK.lock().await;
-    blocking(move || delete_model(&comfyui, &root, &name)).await?;
+    let moved = blocking(move || {
+        if trash {
+            trash_model(&comfyui, &root, &name, &trash_dir).map(Some)
+        } else {
+            delete_model(&comfyui, &root, &name).map(|()| None)
+        }
+    })
+    .await?;
     // 檔案刪掉了，它的備忘（顯示名稱、備註、伴生圖）也一起清掉，不然清單裡留一筆永遠對不到檔案的孤兒
     app.db.drop_model_meta(&meta_key)?;
-    ok(json!({"ok": true}))
+    ok(json!({"ok": true, "moved_to": moved.map(|p| p.display().to_string())}))
 }
 
 fn delete_model(comfyui: &Path, root: &str, name: &str) -> Result<(), ApiError> {
@@ -458,6 +468,42 @@ fn delete_model(comfyui: &Path, root: &str, name: &str) -> Result<(), ApiError> 
     std::fs::remove_file(&target).map_err(model_delete_error)?;
     *OTHER_FAMILIES.lock().unwrap_or_else(|e| e.into_inner()) = None;
     Ok(())
+}
+
+/// 跟 delete_model 一樣的驗證（不能跳層、不能經過連結、要真是模型檔），但最後是搬到待刪除而不是刪掉
+fn trash_model(comfyui: &Path, root: &str, name: &str, trash_dir: &Path) -> Result<PathBuf, ApiError> {
+    let relative = Path::new(name);
+    if root.split(['/', '\\']).any(|part| part == "..")
+        || name.contains(['\\', ':', '\0'])
+        || name.split('/').any(|part| matches!(part, "" | "." | ".."))
+        || !model_dirs::is_model_file(relative)
+    {
+        return Err(bad("模型檔案路徑不合法"));
+    }
+    if !model_dirs::KINDS.iter().any(|(kind, _)| {
+        model_dirs::list_kind(comfyui, kind).iter().any(|f| f["root"] == root && f["name"] == name)
+    }) {
+        return Err(bad("模型總覽裡找不到這個檔案，請重新整理後再試"));
+    }
+    let root = Path::new(root).canonicalize().map_err(model_delete_error)?;
+    let path = root.join(relative);
+    let unsafe_path = || bad("模型檔案必須位於設定的模型資料夾底下，且路徑不能經過連結");
+    if !crate::cache::safe_path(&root, &path) {
+        return Err(unsafe_path());
+    }
+    let target = path.canonicalize().map_err(model_delete_error)?;
+    if !target.starts_with(&root) || !model_dirs::is_model_file(&target) {
+        return Err(unsafe_path());
+    }
+    if !target.metadata().map_err(model_delete_error)?.is_file() {
+        return Err(bad("只能移動一般模型檔案"));
+    }
+    let stem = target.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let file = target.file_name().map(|s| s.to_os_string()).unwrap_or_default();
+    let dest = trash_dir.join(format!("{}_{stem}", chrono::Local::now().format("%Y%m%d_%H%M%S"))).join(&file);
+    crate::maint::move_path(&target, &dest).map_err(|e| internal(format!("搬到待刪除失敗：{e}")))?;
+    *OTHER_FAMILIES.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    Ok(dest)
 }
 
 fn model_delete_error(error: std::io::Error) -> ApiError {

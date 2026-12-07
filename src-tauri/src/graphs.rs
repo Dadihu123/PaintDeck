@@ -663,10 +663,17 @@ fn model_chain(g: &mut Graph, p: &Value, lll: Vec<Lllite>) -> Ref {
     if g.sdxl() {
         return sdxl_chain(g, p);
     }
-    let mut m = g.add(
-        "UNETLoader",
-        json!({"unet_name": p.get("model"), "weight_dtype": "default"}),
-    );
+    // GGUF 量化檔（2026-12-08）：UNETLoader 的清單只有 safetensors，.gguf 要用 ComfyUI-GGUF 的
+    // UnetLoaderGGUF（欄位名 unet_name、沒有 weight_dtype）。沒裝那個節點時由 missing_models 擋下來並提示。
+    let is_gguf = model_name.to_lowercase().ends_with(".gguf");
+    let mut m = if is_gguf {
+        g.add("UnetLoaderGGUF", json!({"unet_name": p.get("model")}))
+    } else {
+        g.add(
+            "UNETLoader",
+            json!({"unet_name": p.get("model"), "weight_dtype": "default"}),
+        )
+    };
     for (patch, img, mask, st, a, b) in lll {
         let pl = g.add("ModelPatchLoader", json!({"name": patch}));
         let mut kw = json!({"model": m, "model_patch": pl, "image": img, "strength": st, "start_percent": a, "end_percent": b});

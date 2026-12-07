@@ -36,6 +36,13 @@ CREATE TABLE IF NOT EXISTS lora_meta (
 CREATE TABLE IF NOT EXISTS model_meta (
   name TEXT PRIMARY KEY, data TEXT NOT NULL
 );
+-- 從下載中心抓回來的檔案（2026-12-08）：C 站／魔塔的「模型編號＋版本編號」對到本機哪個檔。
+-- 光比檔名不夠：上游改過檔名、或福斯把顯示名稱改掉之後，明明下載過的版本會被當成沒下載。
+CREATE TABLE IF NOT EXISTS hub_files (
+  source TEXT NOT NULL, model_id TEXT NOT NULL, version_id TEXT NOT NULL,
+  file_name TEXT NOT NULL, path TEXT NOT NULL DEFAULT '', at TEXT NOT NULL,
+  PRIMARY KEY (source, model_id, version_id, file_name)
+);
 CREATE TABLE IF NOT EXISTS prompt_lib (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   kind TEXT NOT NULL DEFAULT 'set', name TEXT NOT NULL, folder TEXT NOT NULL DEFAULT '',
@@ -817,6 +824,31 @@ impl Db {
                 (key_of(&r["name"]), data)
             })
             .collect())
+    }
+
+    /// 記一筆「這個版本的這個檔案在本機」（下載完成時寫）。path 空字串＝使用者手動標記
+    pub fn hub_file_set(&self, source: &str, model_id: &str, version_id: &str, file_name: &str, path: &str) -> DbResult<()> {
+        self.conn.execute(
+            "INSERT INTO hub_files (source, model_id, version_id, file_name, path, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(source, model_id, version_id, file_name) DO UPDATE SET path = excluded.path, at = excluded.at",
+            rusqlite::params![source, model_id, version_id, file_name, path, now()],
+        )?;
+        Ok(())
+    }
+
+    /// 所有記錄（含路徑）：呼叫端自己判斷檔案還在不在
+    pub fn hub_files(&self) -> DbResult<Vec<(String, String, String, String, String)>> {
+        let mut st = self.conn.prepare("SELECT source, model_id, version_id, file_name, path FROM hub_files")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn hub_file_drop(&self, source: &str, model_id: &str, version_id: &str, file_name: &str) -> DbResult<()> {
+        self.conn.execute(
+            "DELETE FROM hub_files WHERE source = ?1 AND model_id = ?2 AND version_id = ?3 AND file_name = ?4",
+            rusqlite::params![source, model_id, version_id, file_name],
+        )?;
+        Ok(())
     }
 
     pub fn set_model_meta(&self, name: &str, data: &Value) -> DbResult<()> {
