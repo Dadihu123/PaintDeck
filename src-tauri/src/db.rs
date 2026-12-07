@@ -826,24 +826,6 @@ impl Db {
             .collect())
     }
 
-    #[test]
-    fn hub_files_round_trip() {
-        let dir = std::env::temp_dir().join(format!("anima_hub_test_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("h.db");
-        let _ = std::fs::remove_file(&path);
-        let db = Db::open(&path).unwrap();
-        db.hub_file_set("civitai", "3003945", "3463087", "Poses2_3LeggedDog.safetensors", "C:/x/a.safetensors").unwrap();
-        let rows = db.hub_files().unwrap();
-        assert!(rows.iter().any(|(s, m, v, _f, _p)| s == "civitai" && m == "3003945" && v == "3463087"));
-        // 同一個版本再下載一次：覆蓋，不會多一筆
-        db.hub_file_set("civitai", "3003945", "3463087", "Poses2_3LeggedDog.safetensors", "C:/x/b.safetensors").unwrap();
-        let again = db.hub_files().unwrap();
-        assert_eq!(again.iter().filter(|(m, _, _, _, _)| m == "3003945").count(), 1);
-        db.hub_file_drop("civitai", "3003945", "3463087", "Poses2_3LeggedDog.safetensors").unwrap();
-        assert!(db.hub_files().unwrap().is_empty());
-    }
-
     /// 記一筆「這個版本的這個檔案在本機」（下載完成時寫）。path 空字串＝使用者手動標記
     pub fn hub_file_set(&self, source: &str, model_id: &str, version_id: &str, file_name: &str, path: &str) -> DbResult<()> {
         self.run(
@@ -930,6 +912,24 @@ fn columns(con: &Connection, table: &str) -> DbResult<HashSet<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hub_files_round_trip() {
+        let dir = std::env::temp_dir().join(format!("anima_hub_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("h.db");
+        let _ = std::fs::remove_file(&path);
+        let db = Db::open(&path).unwrap();
+        db.hub_file_set("civitai", "3003945", "3463087", "Poses2_3LeggedDog.safetensors", "C:/x/a.safetensors").unwrap();
+        let rows = db.hub_files().unwrap();
+        assert!(rows.iter().any(|(s, m, v, _f, _p)| s == "civitai" && m == "3003945" && v == "3463087"));
+        // 同一個版本再下載一次：覆蓋，不會多一筆
+        db.hub_file_set("civitai", "3003945", "3463087", "Poses2_3LeggedDog.safetensors", "C:/x/b.safetensors").unwrap();
+        let again = db.hub_files().unwrap();
+        assert_eq!(again.iter().filter(|(m, _, _, _, _)| m == "3003945").count(), 1);
+        db.hub_file_drop("civitai", "3003945", "3463087", "Poses2_3LeggedDog.safetensors").unwrap();
+        assert!(db.hub_files().unwrap().is_empty());
+    }
 
     #[test]
     fn reused_filename_gets_new_record() {
