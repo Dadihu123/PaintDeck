@@ -837,6 +837,29 @@
         <div class="muted sm" id="wsMatteMsg"></div>
       </div>
 
+      <!-- 向量 SVG（VTracer wasm，純前端）：線稿／Logo／像素圖的快速描邊 -->
+      <div class="ws-stage ws-matte" id="wsSvgPanel" hidden>
+        <div class="ws-matte-row">
+          <b>向量 SVG</b>
+          <span class="muted sm" id="wsSvgState">快速描邊：線稿、Logo、像素圖最適合（照片請等 AI 重畫那條）</span>
+          <span class="grow"></span>
+          <select id="wsSvgPreset" aria-label="描邊預設" title="預設會一起改下面的參數">
+            <option value="logo">Logo／圖示（乾淨、色塊少）</option>
+            <option value="lineart" selected>線稿／漫畫（黑白兩色）</option>
+            <option value="pixel">像素圖（硬邊、不抹細節）</option>
+            <option value="photo">照片（色塊多、檔案大）</option>
+          </select>
+          <button class="akey sm" id="wsSvgGallery" type="button" data-ic="slides" title="從圖庫挑一張">從圖庫選</button>
+          <button class="akey sm" id="wsSvgFile" type="button" data-ic="folder" title="從電腦選一張圖">選檔案</button>
+          <button class="akey go" id="wsSvgRun" type="button" data-ic="sparkle" title="開始描邊（純前端、通常 1 秒內）">轉 SVG</button>
+        </div>
+        <div class="ws-matte-body">
+          <div class="ws-matte-in" id="wsSvgIn"><span class="muted sm">還沒選圖：按上面的「從圖庫選」或「選檔案」，也可以把圖拖進來</span></div>
+          <div class="ws-matte-out" id="wsSvgOut"><span class="muted sm">轉好的 SVG 會出現在這裡（可下載）</span></div>
+        </div>
+        <div class="muted sm" id="wsSvgMsg"></div>
+      </div>
+
       <div class="muted sm ws-hint" id="wsHint">先按「從圖庫選」或拖一張圖進來，右邊就會出現光照預覽；調好光源按工具的「Generate Normal」，再按上面的「取回法線圖」。</div>
     </div>
   </section>

@@ -29,8 +29,8 @@ const TOOLS = [
     desc: "BEN3 高品質去背（髮絲、半透明、複雜邊）。在繪匣自己的後端跑，不佔 ComfyUI 佇列；模型 141MB，第一次要下載。",
   },
   {
-    id: "svg", name: "向量 SVG", ready: false,
-    desc: "任意圖轉可編輯的向量檔。爆走：UnlimitedSVG 工作流（慢、像原圖）＋直接描邊（快、乾淨）。",
+    id: "svg", name: "向量 SVG", ready: true,
+    desc: "快速描邊（VTracer，純前端）：線稿、Logo、像素圖最適合；照片請用之後接的 AI 重畫那條。",
   },
   {
     id: "layer", name: "圖層拆分", ready: false,
@@ -81,6 +81,16 @@ export function init() {
     } catch (e) { toast(`上傳失敗：${e.message}`, "err"); }
   };
   $("#wsMatteRun").onclick = runMatte;
+
+  // 向量 SVG（純前端，VTracer wasm）
+  $("#wsSvgGallery").onclick = () => pickFromGallery((rec) => setSvgSource(`/img/${rec.id}`, rec.filename));
+  $("#wsSvgFile").onclick = async () => {
+    const f = await pickFile("image/png,image/jpeg,image/webp");
+    if (!f) return;
+    setSvgSource(URL.createObjectURL(f), f.name);
+  };
+  $("#wsSvgRun").onclick = runSvg;
+  $("#wsSvgPreset").onchange = () => { syncSvgPresetHint(); };
   for (const [zone, tag] of [[$("#wsMattePanel"), "panel"]]) {
     zone.addEventListener("dragover", (e) => { e.preventDefault(); zone.classList.add("over"); });
     zone.addEventListener("dragleave", () => zone.classList.remove("over"));
@@ -101,6 +111,7 @@ export function show() {
   paintTools();
   paintStage();
   if (cur === "matte") refreshMatteStatus();
+  if (cur === "svg") syncSvgPresetHint();
   if (!loaded) {
     loaded = true;
     $("#wsFrame").src = FRAME_SRC;
@@ -140,11 +151,11 @@ function pick(id) {
 /** 哪一個工具的工作區要露出來（iframe 那個／摳圖面板），工具列也跟著換 */
 function paintStage() {
   const normal = cur === "normal";
-  const iframe = $("#wsFrame").parentElement;      // .ws-stage（放 iframe 的那塊）
-  iframe.hidden = !normal;
+  $("#wsFrame").parentElement.hidden = !normal;    // .ws-stage（放 iframe 的那塊）
   $("#wsNormalBar").hidden = !normal;
-  $("#wsMattePanel").hidden = normal;
   $("#wsHint").hidden = !normal;
+  $("#wsMattePanel").hidden = cur !== "matte";
+  $("#wsSvgPanel").hidden = cur !== "svg";
   if (!normal) $("#wsHint").textContent = "";
 }
 
@@ -339,6 +350,107 @@ async function runMatte() {
         matteBusy = false;
         $("#wsMatteRun").disabled = !matteState.installed;
     }
+}
+
+// ---------------------------------------------------------------- 向量 SVG（VTracer wasm，純前端）
+// 為什麼純前端：描邊是確定性演算法，不需要 GPU、不吃 ComfyUI 佇列，1 秒內就有結果。
+// 照片類的「重畫成向量」要 AI（UnlimitedSVG 工作流），之後再接一條；這裡先把線稿／Logo／像素圖顧好。
+const SVG_PRESETS = {
+  // 參數是 vtracer 的 Config（snake_case）：色塊數＝color_precision、細節抹除＝filter_speckle
+  lineart: { colormode: "binary", hierarchical: "stacked", mode: "spline", filter_speckle: 4, corner_threshold: 60, length_threshold: 4.0, max_iterations: 10, splice_threshold: 45, path_precision: 2 },
+  logo:    { colormode: "color",  hierarchical: "stacked", mode: "spline", filter_speckle: 8, color_precision: 6, layer_difference: 16, corner_threshold: 60, length_threshold: 4.0, max_iterations: 10, splice_threshold: 45, path_precision: 2 },
+  pixel:   { colormode: "color",  hierarchical: "stacked", mode: "polygon", filter_speckle: 0, color_precision: 8, layer_difference: 8, corner_threshold: 60, length_threshold: 2.0, max_iterations: 10, splice_threshold: 45, path_precision: 1 },
+  photo:   { colormode: "color",  hierarchical: "cutout",  mode: "spline", filter_speckle: 10, color_precision: 8, layer_difference: 24, corner_threshold: 60, length_threshold: 4.0, max_iterations: 10, splice_threshold: 45, path_precision: 2 },
+};
+const SVG_HINT = {
+  lineart: "黑白兩色、線條優先：漫畫、線稿、剪影",
+  logo: "色塊乾淨、抹掉小雜點：Logo、圖示、貼紙",
+  pixel: "硬邊多邊形、不抹細節：像素圖、8-bit 素材",
+  photo: "色塊多、檔案會很大：只建議小圖或先縮圖",
+};
+
+let svgImg = null;         // 目前選的圖（HTMLImageElement，已載好）
+let svgUrl = "";
+let svgBusy = false;
+let svgLast = "";          // 上一次轉出來的 SVG 字串
+let vtracer = null;        // wasm 模組（第一次轉才載）
+
+function syncSvgPresetHint() {
+  const k = $("#wsSvgPreset").value;
+  $("#wsSvgState").textContent = SVG_HINT[k] || "";
+}
+
+function setSvgSource(url, label) {
+  svgUrl = url;
+  svgImg = null;
+  svgLast = "";
+  $("#wsSvgIn").replaceChildren(el("img", { src: url, alt: "", loading: "lazy" }),
+    el("div", { class: "muted sm ws-cap" }, label || ""));
+  $("#wsSvgOut").replaceChildren(el("span", { class: "muted sm" }, "按「轉 SVG」開始"));
+  $("#wsSvgMsg").textContent = "";
+}
+
+/** 把圖畫進 canvas 拿 RGBA（vtracer 收 raw RGBA） */
+function imageToRgba(img, maxSide = 1600) {
+  const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+  const w = Math.max(1, Math.round(img.naturalWidth * scale));
+  const h = Math.max(1, Math.round(img.naturalHeight * scale));
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  const ctx = c.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0, w, h);
+  return { data: ctx.getImageData(0, 0, w, h).data, w, h };
+}
+
+async function loadVtracer() {
+  if (vtracer?.ready()) return vtracer;
+  const mod = await import("/static/vendor/vtracer/vtracer.js");
+  await mod.init();
+  vtracer = mod;
+  return mod;
+}
+
+async function runSvg() {
+  if (!svgUrl) return toast("先選一張圖", "err");
+  if (svgBusy) return;
+  svgBusy = true;
+  $("#wsSvgRun").disabled = true;
+  $("#wsSvgMsg").textContent = "載入描邊引擎…（第一次會抓 wasm，之後很快）";
+  try {
+    if (!svgImg) {
+      svgImg = await new Promise((ok, no) => {
+        const im = new Image();
+        im.onload = () => ok(im);
+        im.onerror = () => no(new Error("讀不到這張圖"));
+        im.src = svgUrl;
+      });
+    }
+    const mod = await loadVtracer();
+    const { data, w, h } = imageToRgba(svgImg);
+    $("#wsSvgMsg").textContent = `描邊中…（${w}×${h}）`;
+    const t0 = performance.now();
+    const svg = mod.vectorize_rgba(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), w, h, SVG_PRESETS[$("#wsSvgPreset").value] || SVG_PRESETS.lineart);
+    const ms = Math.round(performance.now() - t0);
+    svgLast = svg;
+    const kb = Math.round(new Blob([svg]).size / 1024);
+    const paths = (svg.match(/<path/g) || []).length;
+    const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+    const dl = el("button", { class: "akey sm", type: "button", "data-ic": "floppy", title: "下載 .svg" }, "下載 SVG");
+    dl.onclick = () => {
+      const a = el("a", { href: url, download: `vector_${Date.now()}.svg` });
+      document.body.append(a); a.click(); a.remove();
+    };
+    $("#wsSvgOut").replaceChildren(el("img", { class: "ws-svgprev", src: url, alt: "" }), dl,
+      el("div", { class: "muted sm ws-cap" }, `${paths} 條路徑・${kb} KB・${ms} ms`));
+    $("#wsSvgMsg").textContent = "完成。想更乾淨：換「Logo／圖示」；想保留更多色：換「照片」。";
+    toast(`轉好了：${paths} 條路徑、${kb} KB（${ms} ms）`, "ok");
+  } catch (e) {
+    $("#wsSvgMsg").textContent = `失敗：${e.message}`;
+    toast(`轉 SVG 失敗：${e.message}`, "err");
+  } finally {
+    svgBusy = false;
+    $("#wsSvgRun").disabled = false;
+  }
 }
 
 /** 存進圖庫（跟「匯入圖片」同一條路：/api/gallery/import/upload） */

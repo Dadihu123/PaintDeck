@@ -2675,3 +2675,6 @@ html.solo .side-nav { display: none; }
   background-size: 16px 16px; }
 .ws-cap { text-align: center; }
 @media (max-width: 780px) { .ws-matte-body { grid-template-columns: 1fr; } }
+
+/* 工坊・向量 SVG：預覽用 <img> 直接渲染 SVG（瀏覽器原生支援，不用另外做檢視器） */
+.ws-svgprev { max-width: 100%; max-height: 100%; object-fit: contain; background: #fff; border-radius: 4px; }
