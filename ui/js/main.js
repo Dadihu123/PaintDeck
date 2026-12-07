@@ -144,6 +144,7 @@ function connect() {
         break;
       }
       case "download": hub.onDownload(m); break;
+      case "workshop": workshop.onEvent(m); break;
       case "lora_cover": loras.onCover(m); break;
       // 酒館（A1111 相容接口）送來的圖：LoRA 找不到、跟模型不合這類提醒酒館不會顯示，在這裡講
       case "sdapi": if (m.warnings?.length) toast("酒館生圖：" + m.warnings.join("；"), "err"); break;

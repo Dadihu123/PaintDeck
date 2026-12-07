@@ -228,7 +228,7 @@ fn find_dll(model_dir: &Path) -> Option<PathBuf> {
     c.into_iter().find(|p| p.is_file())
 }
 
-fn init_ort(model_dir: &Path) -> Result<(), String> {
+pub(crate) fn init_ort(model_dir: &Path) -> Result<(), String> {
     ORT_READY
         .get_or_init(|| {
             let dll = find_dll(model_dir)

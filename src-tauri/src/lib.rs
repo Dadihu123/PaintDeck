@@ -33,6 +33,7 @@ pub mod launcher;
 pub mod lora_cover;
 pub mod modelhub;
 pub mod maint;
+pub mod matte;
 pub mod mixdesk;
 pub mod model_dirs;
 pub mod net;

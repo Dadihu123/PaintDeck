@@ -3,8 +3,11 @@
 // 為什麼是一頁獨立頁：摳圖、轉 SVG、圖層拆分、像素法線處理的是「任何一張圖」，
 // 跟遊戲管線無關。放在左側「工坊」分組，遊戲那組之後只放精靈表／Tileset／3D 這種「輸出給引擎吃」的東西。
 //
-// 這一版（P0）只做「像素法線」：它是單檔 HTML（MIT，Pixel Art Lighter v3.6.1），
-// 同源 iframe 直接開，不重寫 —— 像素對齊、通道打包那些細節重寫等於重做一個工具。
+// 這一版（P0）有兩個工具：
+//   像素法線：單檔 HTML（MIT，Pixel Art Lighter v3.6.1），同源 iframe 直接開，不重寫 ——
+//             像素對齊、通道打包那些細節重寫等於重做一個工具
+//   摳圖（BEN3）：繪匣自己的後端跑 onnxruntime（/api/workshop/matte），不佔 ComfyUI 佇列，
+//             ComfyUI 沒開也能用；模型 141MB，第一次按「安裝模型」才下載
 //
 // iframe 的橋接方式（都是同源，所以直接拿它的 DOM／window，不用 postMessage）：
 //   進：把圖庫的圖（/img/<id>）做成 File 塞進它的 albedo 檔案欄位，再觸發 change（它自己就會讀）
@@ -12,7 +15,7 @@
 //       （先關掉 showSaveFilePicker，不然它會走另存新檔的系統視窗，我們就拿不到 bytes）
 //
 // 其餘三個工具先列出來但標「還沒接」：不要讓入口看起來能用、點下去卻是空的。
-import { $, el, api, toast, pickFile } from "./util.js";
+import { $, el, api, toast, pickFile, uploadFile } from "./util.js";
 import { app } from "./state.js";
 import { pickFromGallery } from "./gallery.js";
 
@@ -22,8 +25,8 @@ const TOOLS = [
     desc: "像素畫專用的光照預覽＋法線圖／光照遮罩。丟一張圖進去，調光源，匯出法線 PNG。",
   },
   {
-    id: "matte", name: "摳圖", ready: false,
-    desc: "BEN3：髮絲、半透明、複雜邊的高品質去背（圖與影片）。目前先用圖庫的「一鍵去背」（BiRefNet）。",
+    id: "matte", name: "摳圖", ready: true,
+    desc: "BEN3 高品質去背（髮絲、半透明、複雜邊）。在繪匣自己的後端跑，不佔 ComfyUI 佇列；模型 141MB，第一次要下載。",
   },
   {
     id: "svg", name: "向量 SVG", ready: false,
@@ -65,10 +68,39 @@ export function init() {
   // 取回成品：法線圖／光照遮罩各一顆（工具裡那兩個 Export 按鈕）
   $("#wsTakeNormal").onclick = () => take("normal");
   $("#wsTakeMask").onclick = () => take("mask");
+
+  // 摳圖（BEN3）
+  $("#wsMatteInstall").onclick = installModel;
+  $("#wsMatteGallery").onclick = () => pickFromGallery((rec) => setMatteSource({ gallery_id: rec.id }, `/img/${rec.id}`, rec.filename));
+  $("#wsMatteFile").onclick = async () => {
+    const f = await pickFile("image/png,image/jpeg,image/webp");
+    if (!f) return;
+    try {
+      const up = await uploadFile(f);
+      setMatteSource({ image: up.name }, `/input/${encodeURIComponent(up.name)}`, f.name);
+    } catch (e) { toast(`上傳失敗：${e.message}`, "err"); }
+  };
+  $("#wsMatteRun").onclick = runMatte;
+  for (const [zone, tag] of [[$("#wsMattePanel"), "panel"]]) {
+    zone.addEventListener("dragover", (e) => { e.preventDefault(); zone.classList.add("over"); });
+    zone.addEventListener("dragleave", () => zone.classList.remove("over"));
+    zone.addEventListener("drop", async (e) => {
+      e.preventDefault(); zone.classList.remove("over");
+      const f = [...(e.dataTransfer?.files || [])].find((x) => /^image\//.test(x.type));
+      if (!f) return;
+      try {
+        const up = await uploadFile(f);
+        setMatteSource({ image: up.name }, `/input/${encodeURIComponent(up.name)}`, f.name);
+      } catch (err) { toast(`上傳失敗：${err.message}`, "err"); }
+    });
+    void tag;
+  }
 }
 
 export function show() {
   paintTools();
+  paintStage();
+  if (cur === "matte") refreshMatteStatus();
   if (!loaded) {
     loaded = true;
     $("#wsFrame").src = FRAME_SRC;
@@ -103,6 +135,17 @@ function pick(id) {
   if (!t?.ready) return toast(`「${t?.name || id}」還沒接：${t?.desc || ""}`, "err");
   cur = id;
   show();
+}
+
+/** 哪一個工具的工作區要露出來（iframe 那個／摳圖面板），工具列也跟著換 */
+function paintStage() {
+  const normal = cur === "normal";
+  const iframe = $("#wsFrame").parentElement;      // .ws-stage（放 iframe 的那塊）
+  iframe.hidden = !normal;
+  $("#wsNormalBar").hidden = !normal;
+  $("#wsMattePanel").hidden = normal;
+  $("#wsHint").hidden = !normal;
+  if (!normal) $("#wsHint").textContent = "";
 }
 
 // ---------------------------------------------------------------- iframe 橋接
@@ -218,6 +261,84 @@ async function take(which) {
   }
   if (lastPngAt < at - 50) return toast("攔到的是上一次的圖，再按一次", "err");
   await saveToGallery(got, which);
+}
+
+// ---------------------------------------------------------------- 摳圖（BEN3，後端跑）
+// 後端：src-tauri/src/server/api_workshop.rs ＋ src-tauri/src/matte.rs（onnxruntime，跟反推同一套）
+let matteSrc = null;      // {gallery_id} 或 {image}
+let matteBusy = false;
+let matteState = { installed: false, size: 0 };
+
+async function refreshMatteStatus() {
+    try {
+        matteState = await api("/api/workshop/matte/status");
+        paintMatteState();
+    } catch (e) {
+        $("#wsMatteState").textContent = `讀不到模型狀態：${e.message}`;
+    }
+}
+
+function paintMatteState(text) {
+    const box = $("#wsMatteState");
+    if (text) { box.textContent = text; return; }
+    const mb = Math.round((matteState.size || 0) / 1048576);
+    box.textContent = matteState.installed ? "模型已安裝，可以直接摳圖" : `還沒下載模型（${mb}MB）：按「安裝模型」`;
+    $("#wsMatteInstall").hidden = !!matteState.installed;
+    $("#wsMatteRun").disabled = !matteState.installed;
+}
+
+async function installModel() {
+    $("#wsMatteInstall").disabled = true;
+    paintMatteState("開始下載…（141MB，斷線會接著下載）");
+    try {
+        await api("/api/workshop/matte/install", { json: {}, timeout: 0 });
+        await refreshMatteStatus();
+        toast("BEN3 模型裝好了", "ok");
+    } catch (e) {
+        paintMatteState(`下載失敗：${e.message}`);
+        toast(`下載失敗：${e.message}`, "err");
+    } finally {
+        $("#wsMatteInstall").disabled = false;
+    }
+}
+
+/** ws 的 workshop 事件（目前只有模型下載進度） */
+export function onEvent(m) {
+    if (m?.kind === "matte_download" && m.total) {
+        const pct = Math.round((100 * m.done) / m.total);
+        paintMatteState(`下載模型 ${pct}%（${Math.round(m.done / 1048576)}／${Math.round(m.total / 1048576)} MB）`);
+    }
+}
+
+function setMatteSource(body, url, label) {
+    matteSrc = body;
+    $("#wsMatteIn").replaceChildren(el("img", { src: url, alt: "", loading: "lazy" }),
+        el("div", { class: "muted sm ws-cap" }, label || ""));
+    $("#wsMatteOut").replaceChildren(el("span", { class: "muted sm" }, "按「摳圖」開始"));
+    $("#wsMatteMsg").textContent = "";
+}
+
+async function runMatte() {
+    if (!matteSrc) return toast("先選一張圖", "err");
+    if (matteBusy) return;
+    matteBusy = true;
+    $("#wsMatteRun").disabled = true;
+    $("#wsMatteMsg").textContent = "摳圖中…（第一次會載入模型，約 3～10 秒）";
+    try {
+        const rec = await api("/api/workshop/matte", { json: { ...matteSrc }, timeout: 5 * 60 * 1000 });
+        $("#wsMatteOut").replaceChildren(el("img", { class: "ws-alpha", src: `/img/${rec.id}`, alt: "", loading: "lazy" }),
+            el("div", { class: "muted sm ws-cap" }, `${rec.width}×${rec.height}・已存進圖庫（id ${rec.id}）`));
+        $("#wsMatteMsg").textContent = `完成：${rec.filename}`;
+        toast(`摳好了，已存進圖庫（id ${rec.id}）`, "ok");
+        app.refreshState?.();
+        import("./gallery.js").then((g) => g.invalidate?.()).catch(() => {});
+    } catch (e) {
+        $("#wsMatteMsg").textContent = `失敗：${e.message}`;
+        toast(`摳圖失敗：${e.message}`, "err");
+    } finally {
+        matteBusy = false;
+        $("#wsMatteRun").disabled = !matteState.installed;
+    }
 }
 
 /** 存進圖庫（跟「匯入圖片」同一條路：/api/gallery/import/upload） */

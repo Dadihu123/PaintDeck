@@ -48,6 +48,7 @@ mod train_ms;
 mod train_kohaku;
 mod train_run;
 mod run_registry;
+mod api_workshop;
 
 use crate::civitai::Civitai;
 use crate::comfy::Comfy;
@@ -411,6 +412,10 @@ pub fn router(app: Shared) -> Router {
         .route("/api/models/inventory", get(api_models::inventory))
         .route("/api/models/defaults", post(api_models::defaults_set))
         .route("/api/models/meta", get(api_models::meta_all).post(api_models::meta_set))
+        // 工坊（2026-12-07）：BEN3 摳圖，繪匣自己跑 onnxruntime，不佔 ComfyUI 佇列
+        .route("/api/workshop/matte/status", get(api_workshop::matte_status))
+        .route("/api/workshop/matte/install", post(api_workshop::matte_install))
+        .route("/api/workshop/matte", post(api_workshop::matte))
         .route("/api/models/delete", post(api_models::delete))
         .route("/api/models/other_families", get(api_models::other_families_get))
         .route("/api/models/classify", post(api_models::classify))

@@ -806,15 +806,37 @@
         <b id="wsHead">工坊</b>
         <span class="muted sm clamp-desc" id="wsDesc"></span>
         <span class="grow"></span>
-        <button class="akey sm" id="wsFromGallery" type="button" data-ic="slides" title="從圖庫挑一張送進來（用原圖 /img/<id>，不是縮圖）">從圖庫選</button>
-        <button class="akey sm" id="wsPickFile" type="button" data-ic="folder" title="從電腦選一張圖（PNG／JPEG／WebP；工具只吃 PNG，會自動轉）">選檔案</button>
-        <button class="akey sm" id="wsTakeNormal" type="button" data-ic="floppy" title="把工具現在的法線圖存進圖庫">取回法線圖</button>
-        <button class="akey sm" id="wsTakeMask" type="button" data-ic="floppy" title="把工具現在的光照遮罩存進圖庫">取回光照遮罩</button>
-        <details class="info-tip"><summary aria-label="說明" title="說明">ⓘ</summary><div class="info-pop lora-library-note">這頁是 Pixel Art Lighter v3.6.1（MIT，作者 Red Hat Sprite）的原檔，沒有改一行程式：送圖進去、調光、按它的 Generate／Export，「取回」是攔它匯出的 PNG 直接存進圖庫。拖一張圖到右邊也可以。</div></details>
+        <!-- 像素法線的工具列（選到別的工具時整組收起來） -->
+        <span class="row gap" id="wsNormalBar">
+          <button class="akey sm" id="wsFromGallery" type="button" data-ic="slides" title="從圖庫挑一張送進來（用原圖 /img/<id>，不是縮圖）">從圖庫選</button>
+          <button class="akey sm" id="wsPickFile" type="button" data-ic="folder" title="從電腦選一張圖（PNG／JPEG／WebP；工具只吃 PNG，會自動轉）">選檔案</button>
+          <button class="akey sm" id="wsTakeNormal" type="button" data-ic="floppy" title="把工具現在的法線圖存進圖庫">取回法線圖</button>
+          <button class="akey sm" id="wsTakeMask" type="button" data-ic="floppy" title="把工具現在的光照遮罩存進圖庫">取回光照遮罩</button>
+        </span>
+        <details class="info-tip"><summary aria-label="說明" title="說明">ⓘ</summary><div class="info-pop lora-library-note">像素法線是 Pixel Art Lighter v3.6.1（MIT，作者 Red Hat Sprite）的原檔，沒有改一行程式：送圖進去、調光、按它的 Generate／Export，「取回」是攔它匯出的 PNG 直接存進圖庫。摳圖是 BEN3（ONNX，141MB），在繪匣自己的後端跑，不佔 ComfyUI 佇列。</div></details>
       </div>
       <div class="ws-stage" id="wsStage">
         <iframe id="wsFrame" title="像素法線（Pixel Art Lighter）" allow="clipboard-read; clipboard-write"></iframe>
       </div>
+
+      <!-- 摳圖（BEN3）：不用 ComfyUI，繪匣自己跑 onnxruntime -->
+      <div class="ws-stage ws-matte" id="wsMattePanel" hidden>
+        <div class="ws-matte-row">
+          <b>BEN3 摳圖</b>
+          <span class="sm" id="wsMatteState">讀取模型狀態…</span>
+          <span class="grow"></span>
+          <button class="akey sm" id="wsMatteInstall" type="button" data-ic="down" title="下載 BEN3 模型（141MB，可續傳）">安裝模型</button>
+          <button class="akey sm" id="wsMatteGallery" type="button" data-ic="slides" title="從圖庫挑一張">從圖庫選</button>
+          <button class="akey sm" id="wsMatteFile" type="button" data-ic="folder" title="從電腦選一張圖">選檔案</button>
+          <button class="akey go" id="wsMatteRun" type="button" data-ic="sparkle" title="開始摳圖（大約 1～3 秒）">摳圖</button>
+        </div>
+        <div class="ws-matte-body">
+          <div class="ws-matte-in" id="wsMatteIn" title="拖一張圖到這裡也可以"><span class="muted sm">還沒選圖：按上面的「從圖庫選」或「選檔案」，也可以把圖拖進來</span></div>
+          <div class="ws-matte-out" id="wsMatteOut"><span class="muted sm">摳好的透明 PNG 會出現在這裡，同時存進圖庫</span></div>
+        </div>
+        <div class="muted sm" id="wsMatteMsg"></div>
+      </div>
+
       <div class="muted sm ws-hint" id="wsHint">先按「從圖庫選」或拖一張圖進來，右邊就會出現光照預覽；調好光源按工具的「Generate Normal」，再按上面的「取回法線圖」。</div>
     </div>
   </section>
