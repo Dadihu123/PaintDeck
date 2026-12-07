@@ -139,6 +139,9 @@ impl Default for GalleryQuery {
     }
 }
 
+/// 下載索引的一列：(來源, 模型編號, 版本編號, 檔名, 本機路徑)
+pub type HubFileRow = (String, String, String, String, String);
+
 pub struct Db {
     con: Mutex<Connection>,
 }
@@ -837,7 +840,7 @@ impl Db {
     }
 
     /// 所有記錄（含路徑）：呼叫端自己判斷檔案還在不在
-    pub fn hub_files(&self) -> DbResult<Vec<(String, String, String, String, String)>> {
+    pub fn hub_files(&self) -> DbResult<Vec<HubFileRow>> {
         let rows = self.q("SELECT source, model_id, version_id, file_name, path FROM hub_files", [])?;
         Ok(rows
             .into_iter()
