@@ -1,0 +1,58 @@
+# 工坊・摳圖的冒煙測試（手動觸發）：下載真的 BEN3 ONNX，用 Rust 那條路跑一次推理。
+#
+# 為什麼另外一支：平常的 CI 不上 141MB 權重，matte::tests::cutout_on_synthetic_image 會自動跳過
+# （沒有 ANIMA_MATTE_DIR 就不跑）。換模型、動前處理、或懷疑摳圖壞掉時，來 Actions 按一次這支，
+# 它會真的載入 onnxruntime、跑一張合成圖，驗「正中央不透明、四角透明」。
+#
+# 不影響 push 的流程（只有 workflow_dispatch）。
+name: Matte smoke
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  matte:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+
+      - name: Fetch vendor binaries
+        shell: pwsh
+        run: ./tools/fetch_vendor.ps1
+
+      - name: Download BEN3 onnx (141MB)
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "matte-data\models\matte"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $out = Join-Path $dir "ben3-512-int8-g16-fp16.onnx"
+          # 走 hf-mirror 當備援：GitHub 的機器連 huggingface.co 偶爾會慢
+          $urls = @(
+            "https://huggingface.co/square-zero-labs/BEN3/resolve/main/ben3-512-int8-g16-fp16.onnx",
+            "https://hf-mirror.com/square-zero-labs/BEN3/resolve/main/ben3-512-int8-g16-fp16.onnx"
+          )
+          foreach ($u in $urls) {
+            try {
+              Invoke-WebRequest -Uri $u -OutFile $out -MaximumRedirection 5 -TimeoutSec 600
+              if ((Get-Item $out).Length -gt 100MB) { break }
+            } catch { Write-Host "下載失敗（$u）：$_" }
+          }
+          $size = (Get-Item $out).Length
+          Write-Host "模型大小：$size"
+          if ($size -ne 148289385) { throw "模型大小不對：$size（預期 148289385）" }
+          "ANIMA_MATTE_DIR=$(Join-Path $env:RUNNER_TEMP 'matte-data')" >> $env:GITHUB_ENV
+
+      - name: Run cutout on a synthetic image
+        working-directory: src-tauri
+        run: cargo test --locked --lib matte::tests::cutout_on_synthetic_image -- --nocapture
