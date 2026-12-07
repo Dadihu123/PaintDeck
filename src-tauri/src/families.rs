@@ -286,10 +286,12 @@ fn gguf_header(path: &Path) -> io::Result<Header> {
         let key = rd_str(&mut r, 1 << 16)?.ok_or_else(bad_gguf)?;
         let ty = rd_u32(&mut r)?;
         if ty == 8 {
-            let v = rd_str(&mut r, 1 << 16)?.unwrap_or_default().to_lowercase();
+            let raw = rd_str(&mut r, 1 << 16)?.unwrap_or_default();
+            let v = raw.to_lowercase();
             match key.as_str() {
                 "general.architecture" => h.meta.gguf_arch = v,
-                "general.name" => h.meta.title = v,
+                // general.name 是給人看的（模型頁顯示用）：保留原樣，不要轉小寫
+                "general.name" => h.meta.title = raw,
                 "general.description" => h.meta.desc = v,
                 _ => {}
             }
