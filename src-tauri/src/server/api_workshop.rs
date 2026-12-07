@@ -1,8 +1,18 @@
-//! 工坊的後端（2026-12-07）：目前只有 BEN3 摳圖。
+//! 工坊的後端（2026-12-07）。
 //!
+//! BEN3 摳圖（繪匣自己跑 onnxruntime）
 //!   GET  /api/workshop/matte/status    模型裝了沒、要下載多大的檔
 //!   POST /api/workshop/matte/install   下載模型（141MB，走 dl.rs 的續傳；進度用 ws 廣播）
 //!   POST /api/workshop/matte           {gallery_id | image} → 摳好的透明 PNG（直接進圖庫）
+//!
+//! UnlimitedSVG「AI 重畫」（ComfyUI 工作流：節點包＋3.5GB 模型）
+//!   GET  /api/workshop/svg/status      節點裝了沒、有哪些模型版本、ComfyUI 連上沒
+//!   POST /api/workshop/svg/install     {part:"node"|"model", variant?} → 複製節點包／下載模型
+//!   POST /api/workshop/svg             {image, …} → 真的跑一次圖，回 SVG 文字＋預覽圖（進圖庫）
+//!
+//! 為什麼 SVG 要自己開一條路：繪匣既有的工作流執行器（image_wf.rs）會把每個輸出節點換成 SaveImage，
+//! SaveSVGNode 沒有 images 輸入，走那條會被改壞。這裡直接組 5 個節點送 /prompt、自己輪詢 /history、
+//! 再用 comfy.view 把 .svg 收回來（順便讓模型輸出的預覽圖進圖庫，一眼看得到結果）。
 //!
 //! 為什麼自己跑而不是丟給 ComfyUI：BEN3 走 onnxruntime（跟反推同一個執行環境），
 //! 不佔 ComfyUI 佇列、ComfyUI 沒開也能用。既有的「一鍵去背」（BiRefNet，graphs.rs 的 rembg）
@@ -89,6 +99,254 @@ fn read_source(app: &Shared, body: &Value) -> Result<Vec<u8>, super::ApiError> {
         return std::fs::read(&path).map_err(|e| bad(format!("讀不到 {name}：{e}")));
     }
     Err(bad("要給 gallery_id（圖庫）或 image（input 檔名）"))
+}
+
+// ---------------------------------------------------------------- UnlimitedSVG（AI 重畫）
+// 節點包隨程式附在 resources/extras/unlimitedsvg（10.6MB，含 tokenizer），安裝時複製到 ComfyUI/custom_nodes。
+// 模型放 ComfyUI/models/text_encoders（節點自己會挑檔名含 unlimited 的那個）。
+const SVG_NODE_DIR: &str = "ComfyUI_UnlimitedSVG";
+/// 可以選的權重（社群轉好的 ComfyUI 單檔）：key、檔名、大小
+const SVG_MODELS: [(&str, &str, u64); 3] = [
+    ("int8", "unlimited-svg-int8-convrot.safetensors", 3_487_540_327),
+    ("w6a8", "unlimited-svg-quality-w6a8.safetensors", 2_980_725_067),
+    ("w4a8", "unlimited-svg-hybrid-w4a8.safetensors", 2_346_340_704),
+];
+const SVG_REPO: &str = "https://huggingface.co/t8star/Unlimited-SVG-Comfy/resolve/main/converted";
+
+fn svg_node_dir(app: &Shared) -> PathBuf {
+    app.paths.comfy_root.join("custom_nodes").join(SVG_NODE_DIR)
+}
+fn svg_model_dir(app: &Shared) -> PathBuf {
+    app.paths.comfy_root.join("models").join("text_encoders")
+}
+/// 已經裝好的權重檔名（先看 MODEL 清單裡的那三個）
+fn svg_models_on_disk(app: &Shared) -> Vec<String> {
+    let dir = svg_model_dir(app);
+    SVG_MODELS
+        .iter()
+        .map(|(_, f, _)| *f)
+        .filter(|f| dir.join(f).is_file())
+        .map(str::to_owned)
+        .collect()
+}
+
+pub async fn svg_status(State(app): State<Shared>) -> ApiResult {
+    let node = svg_node_dir(&app).join("__init__.py").is_file();
+    let models = svg_models_on_disk(&app);
+    let registered = comfy_has_svg_node(&app).await;
+    ok(json!({
+        "node": node,
+        "models": models,
+        "variants": SVG_MODELS.iter().map(|(k, f, s)| json!({"key": k, "file": f, "size": s})).collect::<Vec<_>>(),
+        "comfy": app.comfy.live().online,
+        // 節點剛裝好要重開 ComfyUI 才會註冊
+        "restart_needed": node && !registered,
+    }))
+}
+
+async fn comfy_has_svg_node(app: &Shared) -> bool {
+    app.comfy.object_info("UnlimitedSVG_Generate").await.is_ok()
+}
+
+/// 安裝：node＝複製隨附的節點包；model＝下載權重（可續傳，進度走 ws）
+pub async fn svg_install(State(app): State<Shared>, Body(body): Body) -> ApiResult {
+    static INSTALLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _g = INSTALLING.lock().await;
+    match body.get("part").and_then(Value::as_str) {
+        Some("node") => {
+            let src = app.paths.res.join("extras").join("unlimitedsvg").join(SVG_NODE_DIR);
+            if !src.join("__init__.py").is_file() {
+                return Err(internal(format!("程式裡找不到節點包：{}", src.display())));
+            }
+            let dst = svg_node_dir(&app);
+            let dst2 = dst.clone();
+            blocking(move || copy_dir(&src, &dst2)).await.map_err(|e| bad(format!("複製節點包失敗：{e}")))?;
+            ok(json!({"ok": true, "part": "node", "dir": dst.to_string_lossy(), "restart": true}))
+        }
+        Some("model") => {
+            let key = body.get("variant").and_then(Value::as_str).unwrap_or("int8");
+            let Some((_, file, size)) = SVG_MODELS.iter().find(|(k, _, _)| *k == key) else {
+                return Err(bad(format!("不認得的版本：{key}")));
+            };
+            let dir = svg_model_dir(&app);
+            let dst = dir.join(file);
+            if dst.is_file() {
+                return ok(json!({"ok": true, "part": "model", "file": file, "fresh": false}));
+            }
+            blocking({
+                let dir = dir.clone();
+                move || std::fs::create_dir_all(&dir).map_err(|e| format!("建立 text_encoders 失敗：{e}"))
+            })
+            .await
+            .map_err(|e| bad(format!("建立 text_encoders 失敗：{e}")))?;
+            let url = format!("{SVG_REPO}/{file}");
+            let client = reqwest::Client::builder()
+                .proxy(crate::net::proxy())
+                .user_agent("Mozilla/5.0 (anima-app workshop)")
+                .connect_timeout(std::time::Duration::from_secs(20))
+                .read_timeout(std::time::Duration::from_secs(90))
+                .build()
+                .map_err(|e| internal(e.to_string()))?;
+            let hub = app.hub.clone();
+            let job = crate::dl::Job { size: Some(*size), ..crate::dl::Job::new(&client, &url) };
+            let got = crate::dl::fetch(&job, crate::dl::Dest::Path(dst.clone()), &mut |done, total| {
+                hub.send(json!({"type": "workshop", "kind": "svg_download", "done": done, "total": total}));
+            })
+            .await
+            .map_err(|e| bad(format!("下載 UnlimitedSVG 權重失敗：{e}")))?;
+            ok(json!({"ok": true, "part": "model", "file": file, "fresh": true, "path": got.to_string_lossy()}))
+        }
+        other => Err(bad(format!("part 要是 node 或 model（收到 {other:?}）"))),
+    }
+}
+
+/// 把資料夾複製過去（節點包不大，直接整個覆蓋；ComfyUI 不載 .disabled，所以先寫暫存再改名）
+fn copy_dir(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> {
+    fn walk(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
+        std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
+        for entry in std::fs::read_dir(from).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let p = entry.path();
+            let q = to.join(entry.file_name());
+            if p.is_dir() {
+                walk(&p, &q)?;
+            } else {
+                std::fs::copy(&p, &q).map_err(|e| format!("{}：{e}", p.display()))?;
+            }
+        }
+        Ok(())
+    }
+    let tmp = dst.with_file_name(format!("{SVG_NODE_DIR}-installing.disabled"));
+    let _ = std::fs::remove_dir_all(&tmp);
+    walk(src, &tmp)?;
+    if dst.exists() {
+        std::fs::remove_dir_all(dst).map_err(|e| format!("舊的節點包刪不掉（ComfyUI 可能正在用）：{e}"))?;
+    }
+    std::fs::rename(&tmp, dst).map_err(|e| format!("改名失敗：{e}"))?;
+    Ok(())
+}
+
+/// 真的跑一次 AI 重畫：LoadImage → Loader → Generate → SaveSVG（＋SaveImage 預覽）
+pub async fn svg(State(app): State<Shared>, Body(body): Body) -> ApiResult {
+    if !app.comfy.live().online {
+        return Err(bad("ComfyUI 沒有連線：AI 重畫要靠它跑（工坊上面那顆燈是紅的就先開 ComfyUI）"));
+    }
+    if !comfy_has_svg_node(&app).await {
+        return Err(bad("ComfyUI 還沒註冊 UnlimitedSVG 節點：先按「安裝節點」，裝完重開 ComfyUI"));
+    }
+    let models = svg_models_on_disk(&app);
+    let want = body.get("variant").and_then(Value::as_str).unwrap_or("");
+    // 指定的版本有裝就用它，沒指定（或那個版本不在）就用第一個裝好的
+    let by_variant = SVG_MODELS
+        .iter()
+        .find(|(k, _, _)| *k == want)
+        .map(|(_, f, _)| f.to_string())
+        .filter(|f| models.iter().any(|m| m == f));
+    let ckpt = by_variant
+        .or_else(|| models.first().cloned())
+        .ok_or_else(|| bad("還沒有 UnlimitedSVG 權重：先按「下載模型」（2.3～3.5GB）"))?;
+    let image = body.get("image").and_then(Value::as_str).ok_or_else(|| bad("缺少 image（先上傳一張圖）"))?;
+    if image.is_empty() || image.contains(['/', '\\', ':']) {
+        return Err(bad("image 只收 input 資料夾裡的檔名"));
+    }
+    let num = |k: &str, d: i64, lo: i64, hi: i64| body.get(k).and_then(Value::as_i64).unwrap_or(d).clamp(lo, hi);
+    let fnum = |k: &str, d: f64, lo: f64, hi: f64| body.get(k).and_then(Value::as_f64).unwrap_or(d).clamp(lo, hi);
+    let max_tokens = num("max_tokens", 16384, 256, 31000);
+    let seed = num("seed", 0, 0, i64::MAX);
+    let nodes = json!({
+        "1": {"class_type": "LoadImage", "inputs": {"image": image}},
+        "2": {"class_type": "UnlimitedSVG_Loader", "inputs": {"ckpt": ckpt}},
+        "3": {"class_type": "UnlimitedSVG_Generate", "inputs": {
+            "model": ["2", 0], "image": ["1", 0],
+            "max_tokens": max_tokens, "no_repeat_ngram_size": num("no_repeat_ngram_size", 35, 0, 200),
+            "sampling": body.get("sampling").and_then(Value::as_str).unwrap_or("greedy"),
+            "temperature": fnum("temperature", 0.6, 0.0, 2.0),
+            "top_p": fnum("top_p", 0.95, 0.0, 1.0), "top_k": num("top_k", 64, 0, 1000),
+            "repetition_penalty": fnum("repetition_penalty", 1.05, 0.0, 3.0),
+            "seed": seed, "preview_size": 0, "spec_draft": 0, "fast_decode": true
+        }},
+        "4": {"class_type": "SaveSVGNode", "inputs": {"svg": ["3", 1], "filename_prefix": "workshop/svg"}},
+        "5": {"class_type": "SaveImage", "inputs": {"images": ["3", 2], "filename_prefix": "AnimaWeb/svg"}}
+    });
+    let pid = app.comfy.submit(&nodes, &json!({})).await.map_err(|e| bad(e.0))?;
+    // 等到跑完（最多 20 分鐘：複雜照片可以到 10k+ token）
+    let mut svg_file: Option<(String, String)> = None;
+    let mut png_file: Option<(String, String)> = None;
+    for _ in 0..800 {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        let Ok(h) = app.comfy.get(&format!("/history/{pid}")).await else { continue };
+        let Some(entry) = h.get(&pid) else { continue };
+        if let Some(err) = entry.pointer("/status/messages").and_then(Value::as_array).and_then(|m| {
+            m.iter().find(|x| x.get(0).and_then(Value::as_str) == Some("execution_error"))
+        }) {
+            return Err(bad(format!("ComfyUI 執行失敗：{}", err.get(1).cloned().unwrap_or(Value::Null))));
+        }
+        let outputs = entry.get("outputs").cloned().unwrap_or(Value::Null);
+        let mut done = false;
+        for (_, o) in outputs.as_object().into_iter().flatten() {
+            for (k, list) in o.as_object().into_iter().flatten() {
+                for f in list.as_array().into_iter().flatten() {
+                    let Some(name) = f.get("filename").and_then(Value::as_str) else { continue };
+                    let sub = f.get("subfolder").and_then(Value::as_str).unwrap_or("").to_string();
+                    if name.ends_with(".svg") && k != "images" {
+                        svg_file = Some((name.to_string(), sub.clone()));
+                        done = true;
+                    } else if k == "images" && name.ends_with(".png") && png_file.is_none() {
+                        png_file = Some((name.to_string(), sub.clone()));
+                    }
+                }
+            }
+        }
+        if done {
+            break;
+        }
+    }
+    let Some((name, sub)) = svg_file else {
+        return Err(bad("等不到成品：ComfyUI 跑了但沒有輸出 SVG（看看 ComfyUI 視窗的最後幾行）"));
+    };
+    let bytes = app.comfy.view(&name, &sub, "output").await.map_err(|e| bad(e.0))?;
+    let text = String::from_utf8_lossy(&bytes).to_string();
+    // 存一份到資料夾（工坊的產物放這裡，圖庫收圖片、SVG 這種文字檔放這）
+    let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
+    let keep = app.paths.data.join("workshop").join("svg");
+    let saved = keep.join(format!("{stamp}.svg"));
+    let saved_out = saved.clone();
+    blocking({
+        let keep = keep.clone();
+        let text = text.clone();
+        move || -> Result<(), String> {
+            std::fs::create_dir_all(&keep).map_err(|e| e.to_string())?;
+            std::fs::write(&saved, text).map_err(|e| e.to_string())
+        }
+    })
+    .await
+    .map_err(|e| bad(format!("存 SVG 失敗：{e}")))?;
+
+    // 預覽圖（模型自己畫的那張）也收進圖庫，一眼看得到結果
+    let mut preview = Value::Null;
+    if let Some((png, psub)) = png_file {
+        if let Ok(png_bytes) = app.comfy.view(&png, &psub, "output").await {
+            let fname = format!("ws_svg_{stamp}_{:04x}_00001_.png", random_seed() & 0xffff);
+            let dst = app.paths.output.join("AnimaWeb").join(&fname);
+            let fname2 = fname.clone();
+            let wrote = blocking(move || -> Result<(), String> {
+                if let Some(p) = dst.parent() {
+                    std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+                }
+                std::fs::write(&dst, &png_bytes).map_err(|e| e.to_string())
+            })
+            .await;
+            if wrote.is_ok() {
+                let info = json!({"mode": "svg", "prompt": "", "negative": "", "seed": seed, "width": 0, "height": 0});
+                let params = json!({"mode": "svg", "model": "UnlimitedSVG", "prompt": "", "negative": "", "seed": seed, "width": 0, "height": 0});
+                if let Ok(iid) = app.db.add_image(&fname2, "AnimaWeb", "output", &info, &params, None) {
+                    preview = app.db.image(iid)?.map(Value::Object).unwrap_or(Value::Null);
+                    app.hub.send(json!({"type": "image", "job": Value::Null, "image": preview}));
+                }
+            }
+        }
+    }
+    ok(json!({"ok": true, "svg": text, "file": name, "saved": saved_out.to_string_lossy(), "preview": preview, "job": pid}))
 }
 
 /// 摳圖本體：回傳新圖庫紀錄（前端拿到 id 就能顯示 /img/<id>）

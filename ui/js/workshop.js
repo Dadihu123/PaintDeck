@@ -91,6 +91,10 @@ export function init() {
   };
   $("#wsSvgRun").onclick = runSvg;
   $("#wsSvgPreset").onchange = () => { syncSvgPresetHint(); };
+  $("#wsSvgMode").onchange = () => { paintSvgMode(); };
+  $("#wsSvgInstallNode").onclick = () => installSvg("node");
+  $("#wsSvgInstallModel").onclick = () => installSvg("model");
+  $("#wsSvgAiRun").onclick = runSvgAi;
   for (const [zone, tag] of [[$("#wsMattePanel"), "panel"]]) {
     zone.addEventListener("dragover", (e) => { e.preventDefault(); zone.classList.add("over"); });
     zone.addEventListener("dragleave", () => zone.classList.remove("over"));
@@ -111,7 +115,7 @@ export function show() {
   paintTools();
   paintStage();
   if (cur === "matte") refreshMatteStatus();
-  if (cur === "svg") syncSvgPresetHint();
+  if (cur === "svg") { syncSvgPresetHint(); paintSvgMode(); refreshSvgStatus(); }
   if (!loaded) {
     loaded = true;
     $("#wsFrame").src = FRAME_SRC;
@@ -315,6 +319,10 @@ async function installModel() {
 
 /** ws 的 workshop 事件（目前只有模型下載進度） */
 export function onEvent(m) {
+    if (m?.kind === "svg_download" && m.total) {
+        paintSvgAiState(`下載權重 ${Math.round((100 * m.done) / m.total)}%（${Math.round(m.done / 1048576)}／${Math.round(m.total / 1048576)} MB）`);
+        return;
+    }
     if (m?.kind === "matte_download" && m.total) {
         const pct = Math.round((100 * m.done) / m.total);
         paintMatteState(`下載模型 ${pct}%（${Math.round(m.done / 1048576)}／${Math.round(m.total / 1048576)} MB）`);
@@ -388,6 +396,103 @@ function setSvgSource(url, label) {
     el("div", { class: "muted sm ws-cap" }, label || ""));
   $("#wsSvgOut").replaceChildren(el("span", { class: "muted sm" }, "按「轉 SVG」開始"));
   $("#wsSvgMsg").textContent = "";
+}
+
+// ---------------------------------------------------------------- AI 重畫（ComfyUI ＋ UnlimitedSVG）
+// 後端：src-tauri/src/server/api_workshop.rs 的 /api/workshop/svg*（節點包隨程式附、權重 2.3～3.5GB）
+let svgAiState = null;
+
+function paintSvgMode() {
+  const ai = $("#wsSvgMode").value === "ai";
+  $("#wsSvgAiBar").hidden = !ai;
+  $("#wsSvgPreset").hidden = ai;          // 描邊預設對 AI 沒意義
+  if (ai) refreshSvgStatus();
+  else syncSvgPresetHint();
+}
+
+function paintSvgAiState(text) {
+  const box = $("#wsSvgAiState");
+  if (box) box.textContent = text;
+}
+
+async function refreshSvgStatus() {
+  const box = $("#wsSvgAiState");
+  try {
+    svgAiState = await api("/api/workshop/svg/status");
+  } catch (e) {
+    box.textContent = `讀不到狀態：${e.message}`;
+    return;
+  }
+  const hasModel = (svgAiState.models || []).length > 0;
+  const bits = [];
+  bits.push(svgAiState.node ? (svgAiState.restart_needed ? "節點已裝（要重開 ComfyUI）" : "節點已裝") : "還沒裝節點");
+  bits.push(hasModel ? `權重：${svgAiState.models.join("、")}` : "還沒下載權重");
+  bits.push(svgAiState.comfy ? "ComfyUI 連線中" : "ComfyUI 沒連線");
+  box.textContent = bits.join("・");
+  $("#wsSvgInstallNode").hidden = !!svgAiState.node && !svgAiState.restart_needed;
+  $("#wsSvgInstallModel").hidden = hasModel;
+  $("#wsSvgAiRun").disabled = !(svgAiState.node && !svgAiState.restart_needed && hasModel && svgAiState.comfy);
+}
+
+async function installSvg(part) {
+  const btn = part === "node" ? $("#wsSvgInstallNode") : $("#wsSvgInstallModel");
+  btn.disabled = true;
+  $("#wsSvgAiState").textContent = part === "node" ? "複製節點包…" : "開始下載權重（可續傳）…";
+  try {
+    const r = await api("/api/workshop/svg/install", { json: { part, variant: $("#wsSvgVariant").value }, timeout: 0 });
+    toast(part === "node" ? `節點裝好了${r.restart ? "，請重開 ComfyUI" : ""}` : "權重下載完成", "ok");
+    await refreshSvgStatus();
+  } catch (e) {
+    $("#wsSvgAiState").textContent = `失敗：${e.message}`;
+    toast(`安裝失敗：${e.message}`, "err");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/** 把目前選的圖送進 ComfyUI 的 input（AI 那條要 LoadImage 讀得到） */
+async function svgImageToInput() {
+  const r = await fetch(svgUrl);
+  if (!r.ok) throw new Error(`讀不到要轉的圖（HTTP ${r.status}）`);
+  const blob = await r.blob();
+  const name = (svgUrl.split("/").pop() || "image").replace(/[?#].*$/, "");
+  const file = new File([blob], /\.(png|jpe?g|webp)$/i.test(name) ? name : "workshop_in.png", { type: blob.type || "image/png" });
+  const up = await uploadFile(file);
+  return up.name;
+}
+
+async function runSvgAi() {
+  if (!svgUrl) return toast("先選一張圖", "err");
+  if (svgBusy) return;
+  svgBusy = true;
+  $("#wsSvgAiRun").disabled = true;
+  $("#wsSvgMsg").textContent = "上傳圖片…";
+  try {
+    const image = await svgImageToInput();
+    $("#wsSvgMsg").textContent = "AI 重畫中…（第一次會載入 3.5GB 模型，之後約 100 秒／張；完成前不要關掉）";
+    const t0 = performance.now();
+    const r = await api("/api/workshop/svg", { json: { image, variant: $("#wsSvgVariant").value, sampling: "greedy" }, timeout: 0 });
+    const ms = Math.round(performance.now() - t0);
+    const kb = Math.round(new Blob([r.svg]).size / 1024);
+    const paths = (r.svg.match(/<path/g) || []).length;
+    const url = URL.createObjectURL(new Blob([r.svg], { type: "image/svg+xml" }));
+    const dl = el("button", { class: "akey sm", type: "button", "data-ic": "floppy", title: "下載 .svg" }, "下載 SVG");
+    dl.onclick = () => {
+      const a = el("a", { href: url, download: `vector_ai_${Date.now()}.svg` });
+      document.body.append(a); a.click(); a.remove();
+    };
+    $("#wsSvgOut").replaceChildren(el("img", { class: "ws-svgprev", src: url, alt: "" }), dl,
+      el("div", { class: "muted sm ws-cap" }, `${paths} 條路徑・${kb} KB・${Math.round(ms / 1000)} 秒`));
+    $("#wsSvgMsg").textContent = `完成：SVG 存在 ${r.saved}${r.preview?.id ? `；預覽圖已進圖庫（id ${r.preview.id}）` : ""}`;
+    toast(`AI 重畫完成：${paths} 條路徑、${kb} KB`, "ok");
+    if (r.preview?.id) { app.refreshState?.(); import("./gallery.js").then((g) => g.invalidate?.()).catch(() => {}); }
+  } catch (e) {
+    $("#wsSvgMsg").textContent = `失敗：${e.message}`;
+    toast(`AI 轉 SVG 失敗：${e.message}`, "err");
+  } finally {
+    svgBusy = false;
+    $("#wsSvgAiRun").disabled = false;
+  }
 }
 
 /** 把圖畫進 canvas 拿 RGBA（vtracer 收 raw RGBA） */

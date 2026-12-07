@@ -843,6 +843,10 @@
           <b>向量 SVG</b>
           <span class="muted sm" id="wsSvgState">快速描邊：線稿、Logo、像素圖最適合（照片請等 AI 重畫那條）</span>
           <span class="grow"></span>
+          <select id="wsSvgMode" aria-label="轉檔方式" title="快速描邊：純前端、秒級，適合線稿／Logo；AI 重畫：ComfyUI 跑 3.5GB 模型，約 100 秒，適合照片">
+            <option value="fast">快速描邊</option>
+            <option value="ai">AI 重畫（慢、像原圖）</option>
+          </select>
           <select id="wsSvgPreset" aria-label="描邊預設" title="預設會一起改下面的參數">
             <option value="logo">Logo／圖示（乾淨、色塊少）</option>
             <option value="lineart" selected>線稿／漫畫（黑白兩色）</option>
@@ -852,6 +856,19 @@
           <button class="akey sm" id="wsSvgGallery" type="button" data-ic="slides" title="從圖庫挑一張">從圖庫選</button>
           <button class="akey sm" id="wsSvgFile" type="button" data-ic="folder" title="從電腦選一張圖">選檔案</button>
           <button class="akey go" id="wsSvgRun" type="button" data-ic="sparkle" title="開始描邊（純前端、通常 1 秒內）">轉 SVG</button>
+        </div>
+        <div class="ws-matte-row" id="wsSvgAiBar" hidden>
+          <b>AI 重畫</b>
+          <span class="muted sm" id="wsSvgAiState">讀取狀態…</span>
+          <span class="grow"></span>
+          <select id="wsSvgVariant" aria-label="權重版本" title="int8 品質最好（3.5GB）；w4a8 最省（2.3GB）">
+            <option value="int8">int8・3.5GB（品質最好）</option>
+            <option value="w6a8">w6a8・3.0GB</option>
+            <option value="w4a8">w4a8・2.3GB（最省）</option>
+          </select>
+          <button class="akey sm" id="wsSvgInstallNode" type="button" data-ic="down" title="複製隨附的 ComfyUI 節點包（10.6MB），裝完要重開 ComfyUI">安裝節點</button>
+          <button class="akey sm" id="wsSvgInstallModel" type="button" data-ic="down" title="下載 UnlimitedSVG 權重到 ComfyUI/models/text_encoders（可續傳）">下載模型</button>
+          <button class="akey go" id="wsSvgAiRun" type="button" data-ic="sparkle" title="真的跑一次（約 100 秒，吃 ComfyUI 佇列）">AI 轉 SVG</button>
         </div>
         <div class="ws-matte-body">
           <div class="ws-matte-in" id="wsSvgIn"><span class="muted sm">還沒選圖：按上面的「從圖庫選」或「選檔案」，也可以把圖拖進來</span></div>
