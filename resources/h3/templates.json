@@ -2442,10 +2442,14 @@
   "icon": "rec",
   "slots": [
    {
-    "slot": "first"
+    "slot": "first",
+    "kind": "image",
+    "role": "首幀（放這張照片）"
    },
    {
-    "slot": "last"
+    "slot": "last",
+    "kind": "image",
+    "role": "尾幀（放同一張照片，首尾相同才會無縫循環）"
    }
   ]
  }
