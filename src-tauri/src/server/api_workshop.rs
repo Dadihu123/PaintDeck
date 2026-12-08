@@ -308,22 +308,23 @@ pub async fn svg(State(app): State<Shared>, Body(body): Body) -> ApiResult {
             return Err(bad(format!("ComfyUI 執行失敗：{}", err.get(1).cloned().unwrap_or(Value::Null))));
         }
         let outputs = entry.get("outputs").cloned().unwrap_or(Value::Null);
-        let mut done = false;
+        // SaveSVGNode 的輸出**也掛在 "images" 底下**（2026-12-09 實測：workshop/svg_00001_.svg），
+        // 所以不能靠鍵名分，只能看副檔名。
         for (_, o) in outputs.as_object().into_iter().flatten() {
-            for (k, list) in o.as_object().into_iter().flatten() {
+            for (_k, list) in o.as_object().into_iter().flatten() {
                 for f in list.as_array().into_iter().flatten() {
                     let Some(name) = f.get("filename").and_then(Value::as_str) else { continue };
                     let sub = f.get("subfolder").and_then(Value::as_str).unwrap_or("").to_string();
-                    if name.ends_with(".svg") && k != "images" {
-                        svg_file = Some((name.to_string(), sub.clone()));
-                        done = true;
-                    } else if k == "images" && name.ends_with(".png") && png_file.is_none() {
-                        png_file = Some((name.to_string(), sub.clone()));
+                    if name.to_lowercase().ends_with(".svg") {
+                        svg_file = Some((name.to_string(), sub));
+                    } else if name.to_lowercase().ends_with(".png") && png_file.is_none() {
+                        png_file = Some((name.to_string(), sub));
                     }
                 }
             }
         }
-        if done {
+        // 有 SVG 就完成；只有 PNG 再把剩下幾輪等 SVG（節點是先存 SVG 再渲染 PNG）
+        if svg_file.is_some() {
             break;
         }
     }
