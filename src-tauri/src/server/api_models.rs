@@ -17,7 +17,7 @@
 //!   POST /api/models/download {url, kind}、GET /api/models/downloads   貼網址下載（Hugging Face、Civitai、一般直接連結）
 //!   POST /api/models/fetch_listed {rel}   下載安裝清單裡的某個檔（生成頁缺 MOSS LoRA 時的一鍵下載）
 //!   POST /api/models/restart_comfy         重開 ComfyUI（外部資料夾改了要重開才生效；只有生圖站自己開的 ComfyUI 能重開）
-use super::{bad, blocking, internal, not_found, ok, ApiError, ApiResult, Body, Shared};
+use super::{bad, blocking, file_response, internal, not_found, ok, ApiError, ApiResult, Body, Shared};
 use crate::model_dirs::{self, Dir};
 use crate::{dl, families, settings};
 use axum::extract::{Query, State};
@@ -225,6 +225,9 @@ pub async fn inventory(State(app): State<Shared>) -> ApiResult {
                     f["family"] = json!(families::detect(&p));
                     // 檔案自己寫的名字（GGUF 的 general.name）：檔名是下載當下的舊名字時，模型頁才分得清
                     f["file_title"] = json!(families::title_at(&p));
+                    // 跟 LoRA 一樣：模型旁邊放同名圖（<檔名去副檔名>.png/.jpg/.webp）就當伴生圖，
+                    // 不用再逐顆設定。有自己挑過的（model_meta.preview）還是優先。
+                    f["local_preview"] = json!(local_model_preview(&p).is_some());
                     // SDXL 再細分 Pony／Illustrious／NoobAI（看檔頭 metadata，看不出來就是 null）
                     f["sub"] = json!(families::sublabel(&p));
                 }
@@ -253,7 +256,7 @@ pub async fn inventory(State(app): State<Shared>) -> ApiResult {
 /// preview 只收兩種來源（自己上傳的圖、圖庫某一張），tags 最多 40 個，fav 是 true／false。
 fn model_meta_fields(body: &Value) -> Result<Map<String, Value>, ApiError> {
     let mut out = Map::new();
-    for (key, max) in [("title", 120_usize), ("user_note", 4000), ("category", 24)] {
+    for (key, max) in [("title", 120_usize), ("user_note", 4000), ("category", 24), ("source_url", 400)] {
         let Some(v) = body.get(key) else { continue };
         let s = v.as_str().ok_or_else(|| bad(format!("{key} 要是文字")))?;
         if s.chars().count() > max {
@@ -523,6 +526,34 @@ fn model_delete_error(error: std::io::Error) -> ApiError {
         ErrorKind::PermissionDenied => bad("沒有權限刪除模型檔案，請確認檔案權限以及是否正在使用"),
         _ => internal(format!("無法刪除模型檔案：{error}")),
     }
+}
+
+/// 模型旁邊的同名預覽圖（<stem>.preview.png 優先，其次 .png/.jpg/.jpeg/.webp）
+fn local_model_preview(model: &Path) -> Option<PathBuf> {
+    let stem = model.file_stem()?.to_str()?;
+    let parent = model.parent()?;
+    for suffix in [".preview.png", ".preview.jpg", ".preview.jpeg", ".preview.webp", ".png", ".jpg", ".jpeg", ".webp"] {
+        let path = parent.join(format!("{stem}{suffix}"));
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// GET /api/models/local-preview?root=&name=（路徑必須落在該模型資料夾裡）
+pub async fn local_preview(State(app): State<Shared>, Query(q): Query<HashMap<String, String>>) -> ApiResult {
+    let (root, name) = (q.get("root").cloned().unwrap_or_default(), q.get("name").cloned().unwrap_or_default());
+    if root.is_empty() || name.is_empty() || name.contains(['\\', ':', '\0']) {
+        return Err(bad("要給 root 與 name"));
+    }
+    let base = Path::new(&root).canonicalize().map_err(|_| not_found("模型資料夾不存在"))?;
+    let model = base.join(&name);
+    if !crate::cache::safe_path(&base, &model) {
+        return Err(bad("路徑不合法"));
+    }
+    let path = local_model_preview(&model).ok_or_else(|| not_found("這顆沒有同名預覽圖"))?;
+    file_response(path, Some("max-age=86400")).await
 }
 
 pub async fn classify(Body(body): Body) -> ApiResult {

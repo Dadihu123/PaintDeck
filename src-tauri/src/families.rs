@@ -714,13 +714,11 @@ fn info_of(path: &Path) -> Info {
     // GGUF 以前一律是 other：只開放新的四個家族，Anima／Qwen／MOSS 的 GGUF 維持 other。
     // 2026-12-08：Krea 2 的 GGUF 也放行——它的張量命名跟 MOSS 撞在一起（layers.N.proj.qkv），
     // 靠檔頭的 general.description 認（社群轉檔會寫「a Krea 2 checkpoint」）
-    if is_gguf(path) {
-        if h.meta.desc.contains("krea 2") || h.meta.desc.contains("krea2") {
-            family = KREA2;
-        }
-        if !matches!(family, SD15 | SDXL | FLUX | SD3 | KREA2) {
-            family = OTHER;
-        }
+    // MOSS 的 GGUF 放行（2026-12-08 使用者回報：那顆 Q4_0 其實是 MOSS 模型；ComfyUI 載入時
+    // 自己也是報「Requested to load MOSSImage」，跟張量命名 layers.N.proj.qkv 對得上）。
+    // 不再用 description 猜 Krea 2：說明是作者手寫的，跟實際架構不一定一致。
+    if is_gguf(path) && !matches!(family, SD15 | SDXL | FLUX | SD3 | MOSS) {
+        family = OTHER;
     }
     Info {
         family,
