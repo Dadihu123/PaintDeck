@@ -861,10 +861,11 @@
           <b>AI 重畫</b>
           <span class="muted sm" id="wsSvgAiState">讀取狀態…</span>
           <span class="grow"></span>
-          <select id="wsSvgVariant" aria-label="權重版本" title="int8 品質最好（3.5GB）；w4a8 最省（2.3GB）">
-            <option value="int8">int8・3.5GB（品質最好）</option>
-            <option value="w6a8">w6a8・3.0GB</option>
-            <option value="w4a8">w4a8・2.3GB（最省）</option>
+          <select id="wsSvgVariant" aria-label="權重版本" title="BF16 是百度原版（6.7GB，節點只吃這個）；下面三個量化檔是另一套 T8 節點用的，裝了也載不進去">
+            <option value="bf16">BF16 原版・6.7GB（要這個）</option>
+            <option value="int8">int8・3.5GB（T8 節點專用）</option>
+            <option value="w6a8">w6a8・3.0GB（T8 節點專用）</option>
+            <option value="w4a8">w4a8・2.3GB（T8 節點專用）</option>
           </select>
           <button class="akey sm" id="wsSvgInstallNode" type="button" data-ic="down" title="複製隨附的 ComfyUI 節點包（10.6MB），裝完要重開 ComfyUI">安裝節點</button>
           <button class="akey sm" id="wsSvgInstallModel" type="button" data-ic="down" title="下載 UnlimitedSVG 權重到 ComfyUI/models/text_encoders（可續傳）">下載模型</button>

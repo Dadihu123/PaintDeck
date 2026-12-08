@@ -105,13 +105,17 @@ fn read_source(app: &Shared, body: &Value) -> Result<Vec<u8>, super::ApiError> {
 // 節點包隨程式附在 resources/extras/unlimitedsvg（10.6MB，含 tokenizer），安裝時複製到 ComfyUI/custom_nodes。
 // 模型放 ComfyUI/models/text_encoders（節點自己會挑檔名含 unlimited 的那個）。
 const SVG_NODE_DIR: &str = "ComfyUI_UnlimitedSVG";
-/// 可以選的權重（社群轉好的 ComfyUI 單檔）：key、檔名、大小
-const SVG_MODELS: [(&str, &str, u64); 3] = [
-    ("int8", "unlimited-svg-int8-convrot.safetensors", 3_487_540_327),
-    ("w6a8", "unlimited-svg-quality-w6a8.safetensors", 2_980_725_067),
-    ("w4a8", "unlimited-svg-hybrid-w4a8.safetensors", 2_346_340_704),
+/// 可以選的權重：key、檔名、大小、下載網址。
+/// 2026-12-09 實測：T8star 轉的三個量化檔（int8/w6a8/w4a8）是給另一套節點
+/// （T8mars/Comfyui-Unlimited-SVG-T8）用的，肥貓這包節點讀不到（它要 experts.<i>.gate_proj.*），
+/// 一載入就報「no MoE expert weights found」。所以預設改成**百度原版 BF16**（6.67GB，張量命名就是節點要的），
+/// 量化檔留著但標「另一套節點才吃」。
+const SVG_MODELS: [(&str, &str, u64, &str); 4] = [
+    ("bf16", "unlimited-svg-bf16.safetensors", 6_672_547_088, "https://huggingface.co/baidu/Unlimited-SVG/resolve/main/model-00001-of-000001.safetensors"),
+    ("int8", "unlimited-svg-int8-convrot.safetensors", 3_487_540_327, "https://huggingface.co/t8star/Unlimited-SVG-Comfy/resolve/main/converted/unlimited-svg-int8-convrot.safetensors"),
+    ("w6a8", "unlimited-svg-quality-w6a8.safetensors", 2_980_725_067, "https://huggingface.co/t8star/Unlimited-SVG-Comfy/resolve/main/converted/unlimited-svg-quality-w6a8.safetensors"),
+    ("w4a8", "unlimited-svg-hybrid-w4a8.safetensors", 2_346_340_704, "https://huggingface.co/t8star/Unlimited-SVG-Comfy/resolve/main/converted/unlimited-svg-hybrid-w4a8.safetensors"),
 ];
-const SVG_REPO: &str = "https://huggingface.co/t8star/Unlimited-SVG-Comfy/resolve/main/converted";
 
 fn svg_node_dir(app: &Shared) -> PathBuf {
     app.paths.comfy_root.join("custom_nodes").join(SVG_NODE_DIR)
@@ -124,7 +128,7 @@ fn svg_models_on_disk(app: &Shared) -> Vec<String> {
     let dir = svg_model_dir(app);
     SVG_MODELS
         .iter()
-        .map(|(_, f, _)| *f)
+        .map(|(_, f, _, _)| *f)
         .filter(|f| dir.join(f).is_file())
         .map(str::to_owned)
         .collect()
@@ -157,7 +161,7 @@ pub async fn svg_status(State(app): State<Shared>) -> ApiResult {
     ok(json!({
         "node": node,
         "models": models,
-        "variants": SVG_MODELS.iter().map(|(k, f, s)| json!({"key": k, "file": f, "size": s})).collect::<Vec<_>>(),
+        "variants": SVG_MODELS.iter().map(|(k, f, s, _)| json!({"key": k, "file": f, "size": s})).collect::<Vec<_>>(),
         "comfy": app.comfy.live().online,
         // 節點剛裝好要重開 ComfyUI 才會註冊
         "comfy_version": ver,
@@ -186,8 +190,8 @@ pub async fn svg_install(State(app): State<Shared>, Body(body): Body) -> ApiResu
             ok(json!({"ok": true, "part": "node", "dir": dst.to_string_lossy(), "restart": true}))
         }
         Some("model") => {
-            let key = body.get("variant").and_then(Value::as_str).unwrap_or("int8");
-            let Some((_, file, size)) = SVG_MODELS.iter().find(|(k, _, _)| *k == key) else {
+            let key = body.get("variant").and_then(Value::as_str).unwrap_or("bf16");
+            let Some((_, file, size, url)) = SVG_MODELS.iter().find(|(k, _, _, _)| *k == key) else {
                 return Err(bad(format!("不認得的版本：{key}")));
             };
             let dir = svg_model_dir(&app);
@@ -201,7 +205,7 @@ pub async fn svg_install(State(app): State<Shared>, Body(body): Body) -> ApiResu
             })
             .await
             .map_err(|e| bad(format!("建立 text_encoders 失敗：{e}")))?;
-            let url = format!("{SVG_REPO}/{file}");
+            let url = (*url).to_string();
             let client = reqwest::Client::builder()
                 .proxy(crate::net::proxy())
                 .user_agent("Mozilla/5.0 (anima-app workshop)")
@@ -261,8 +265,8 @@ pub async fn svg(State(app): State<Shared>, Body(body): Body) -> ApiResult {
     // 指定的版本有裝就用它，沒指定（或那個版本不在）就用第一個裝好的
     let by_variant = SVG_MODELS
         .iter()
-        .find(|(k, _, _)| *k == want)
-        .map(|(_, f, _)| f.to_string())
+        .find(|(k, _, _, _)| *k == want)
+        .map(|(_, f, _, _)| f.to_string())
         .filter(|f| models.iter().any(|m| m == f));
     let ckpt = by_variant
         .or_else(|| models.first().cloned())
@@ -277,7 +281,7 @@ pub async fn svg(State(app): State<Shared>, Body(body): Body) -> ApiResult {
     let seed = num("seed", 0, 0, i64::MAX);
     let nodes = json!({
         "1": {"class_type": "LoadImage", "inputs": {"image": image}},
-        "2": {"class_type": "UnlimitedSVG_Loader", "inputs": {"ckpt": ckpt}},
+        "2": {"class_type": "UnlimitedSVG_Loader", "inputs": {"ckpt": ckpt, "dtype": "auto"}},
         "3": {"class_type": "UnlimitedSVG_Generate", "inputs": {
             "model": ["2", 0], "image": ["1", 0],
             "max_tokens": max_tokens, "no_repeat_ngram_size": num("no_repeat_ngram_size", 35, 0, 200),
@@ -285,7 +289,7 @@ pub async fn svg(State(app): State<Shared>, Body(body): Body) -> ApiResult {
             "temperature": fnum("temperature", 0.6, 0.0, 2.0),
             "top_p": fnum("top_p", 0.95, 0.0, 1.0), "top_k": num("top_k", 64, 0, 1000),
             "repetition_penalty": fnum("repetition_penalty", 1.05, 0.0, 3.0),
-            "seed": seed, "preview_size": 0, "spec_draft": 0, "fast_decode": true
+            "seed": seed, "preview_size": 1024, "spec_draft": 0, "fast_decode": true
         }},
         "4": {"class_type": "SaveSVGNode", "inputs": {"svg": ["3", 1], "filename_prefix": "workshop/svg"}},
         "5": {"class_type": "SaveImage", "inputs": {"images": ["3", 2], "filename_prefix": "AnimaWeb/svg"}}
