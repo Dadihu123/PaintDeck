@@ -88,9 +88,18 @@ pub async fn state(State(app): State<Shared>) -> ApiResult {
         .collect();
     // 生成頁的模型選單要顯示「模型頁那個名字」（GGUF 的 general.name／safetensors 的 modelspec.title），
     // 檔名常常是下載當下的舊名字，認不出是誰（2026-12-09 使用者回報）
+    // 顯示名稱的優先順序：模型頁自己寫的（model_meta.title，掃描／綁定時填的「模型 · 版本」）
+    // → 檔頭名字（GGUF 的 general.name）→ 沒有就讓前端退回檔名
+    let meta_all = app.db.model_meta()?;
+    let meta_title = |n: &str| -> Option<String> {
+        let candidates = [n.to_string(), n.replace('\\', "/"), n.rsplit(['\\', '/']).next().unwrap_or(n).to_string()];
+        candidates.iter().find_map(|k| {
+            meta_all.get(k).and_then(|m| m.get("title")).and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_owned)
+        })
+    };
     let unet_titles: Map<String, Value> = unets
         .iter()
-        .filter_map(|n| families::title_of(&unet_roots, n).map(|t| (n.clone(), json!(t))))
+        .filter_map(|n| meta_title(n).or_else(|| families::title_of(&unet_roots, n)).map(|t| (n.clone(), json!(t))))
         .collect();
     if !unet_titles.is_empty() {
         models.insert("unet_titles".into(), Value::Object(unet_titles));
