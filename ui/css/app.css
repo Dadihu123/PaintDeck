@@ -2684,18 +2684,21 @@ html.solo .side-nav { display: none; }
 /* 工坊・向量 SVG：AI 控制列（模式切換後才出現） */
 #wsSvgAiBar { padding: 6px 8px; border-radius: 5px; background: var(--key); border: 1px solid var(--groove); }
 
-/* 燈箱縮放（2026-12-08）：容器裁切、圖片用 transform 縮放；工具列浮在圖左下角 */
-.lb-img { position: relative; }
-.lb-stage { position: absolute; inset: 0; display: grid; place-items: center; overflow: hidden; }
-.lb-stage img { transform-origin: center center; transition: transform .08s linear; will-change: transform; touch-action: none; }
+/* 燈箱縮放（2026-12-08）：圖片置中、容器裁切；縮放列固定貼在圖片下方（跟一般看圖軟體一樣） */
+.lb-img { position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.lb-stage { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%;
+  overflow: hidden; touch-action: none; }
+.lb-stage img { transform-origin: center center; transition: transform .06s linear; will-change: transform;
+  user-select: none; -webkit-user-drag: none; }
 .lb-stage img.blur { filter: blur(22px); }
 .lb-stage img.blur:hover { filter: none; }
-.lb-zoom { display: flex; align-items: center; gap: 6px; margin: 2px 0 4px;
-  padding: 5px 8px; border-radius: 7px; background: color-mix(in srgb, var(--case) 88%, transparent);
-  border: 1px solid var(--key-dark-side); box-shadow: 0 4px 14px rgba(0,0,0,.4); }
-.lb-zoom input[type=range] { width: 120px; }
-.lb-zoom-pct { min-width: 44px; text-align: right; font: 11px/1 var(--f-data); color: var(--label-dim); }
 .lb-stage.zoomed { cursor: grab; }
+.lb-zoom { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 3;
+  display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px;
+  background: color-mix(in srgb, var(--case) 86%, transparent); backdrop-filter: blur(4px);
+  border: 1px solid var(--key-dark-side); box-shadow: 0 4px 14px rgba(0,0,0,.45); }
+.lb-zoom input[type=range] { width: 150px; }
+.lb-zoom-pct { min-width: 46px; text-align: right; font: 11px/1 var(--f-data); color: var(--label-dim); }
 
 /* 工坊主區（2026-12-08）：原本高度被 iframe 的 min-height:420px 撐著，整個面板只長到 500 出頭，
    在 1080p 上下面留一大片空白。改成頁面自己撐滿可用高度，工作區跟著長大。 */
@@ -2704,3 +2707,7 @@ html.solo .side-nav { display: none; }
 #page-workshop .ws-main { height: 100%; }
 #page-workshop .ws-stage { min-height: min(72vh, 900px); }
 #page-workshop .ws-stage iframe { min-height: 0; }
+
+/* 工坊工作區（2026-12-08 二次修正）：內容區至少要吃掉視窗高度，
+   不然在 1080p／2K 上下面會留一大片（原本只有 iframe 的 min-height 撐著） */
+#page-workshop .ws-stage { min-height: calc(100vh - 250px); }

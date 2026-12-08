@@ -83,6 +83,8 @@ function previewUrl(it) {
   const p = String(metaOf(it).preview || "");
   if (p.startsWith("img:")) return `/input/${encodeURIComponent(p.slice(4))}`;
   if (p.startsWith("gal:")) return `/thumb/${encodeURIComponent(p.slice(4))}`;
+  // 沒自己挑過：模型旁邊放同名圖（<檔名>.png/.jpg/.webp）就當伴生圖，跟 LoRA 一樣
+  if (!p && it.local_preview) return `/api/models/local-preview?root=${encodeURIComponent(it.root)}&name=${encodeURIComponent(it.name)}`;
   return "";
 }
 /** 這顆能不能在生成頁選（只有內建流程認得的家族、而且真的在模型選單裡才行） */
@@ -119,7 +121,7 @@ async function load(force = false) {
   const groups = (inv.groups || []).filter((g) => g.kind === "diffusion_models" || g.kind === "checkpoints");
   items = [];
   for (const g of groups) for (const f of g.files || []) {
-    items.push({ name: f.name, key: f.name, size: f.size, root: f.root, external: !!f.external, family: f.family || "", sub: f.sub || "", kind: g.kind, fileTitle: f.file_title || "" });
+    items.push({ name: f.name, key: f.name, size: f.size, root: f.root, external: !!f.external, family: f.family || "", sub: f.sub || "", kind: g.kind, fileTitle: f.file_title || "", local_preview: !!f.local_preview });
   }
   // 備忘：一次讀完（一個請求，不管有幾顆模型）
   await loadMetas();
@@ -207,6 +209,8 @@ function card(it) {
         el("button", { class: "btn sm", type: "button", title: "挑一張圖當這顆模型的伴生圖：上傳，或從圖庫挑", onclick: () => pickPreview(it) }, "換伴生圖"),
         el("button", { class: "btn sm", type: "button", title: canGenerate(it) ? "開生成頁的「模型預設」：步數、CFG、尺寸…切到這顆時自動套用" : "這顆不在生成頁的模型選單裡", disabled: !canGenerate(it), onclick: () => defaultsFor(it) }, "預設參數"),
         el("button", { class: "btn sm", type: "button", title: it.root, onclick: () => reveal(it) }, "開資料夾"),
+        // 官網／C 站連結（掃描模型時寫進 model_meta.source_url）
+        (metaOf(it).source_url ? el("button", { class: "btn sm", type: "button", title: metaOf(it).source_url, onclick: () => window.open(metaOf(it).source_url, "_blank", "noopener") }, "網站") : null),
         // 刪除（2026-12-08 使用者要的）：跟 LoRA 一樣搬到「待刪除\模型」，不是直接刪掉，後悔還撈得回來
         el("button", { class: "btn sm", type: "button", title: "搬到「待刪除\\模型」（不是直接刪掉，後悔還撈得回來）", onclick: () => remove(it) }, "刪除"),
         el("button", { class: "icon", type: "button", title: "收藏", "aria-label": "收藏", onclick: () => toggleFav(it) }, favOf(it) ? "★" : "☆"))));

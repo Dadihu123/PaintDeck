@@ -542,7 +542,7 @@ fn local_model_preview(model: &Path) -> Option<PathBuf> {
 }
 
 /// GET /api/models/local-preview?root=&name=（路徑必須落在該模型資料夾裡）
-pub async fn local_preview(State(app): State<Shared>, Query(q): Query<HashMap<String, String>>) -> ApiResult {
+pub async fn local_preview(Query(q): Query<HashMap<String, String>>) -> ApiResult {
     let (root, name) = (q.get("root").cloned().unwrap_or_default(), q.get("name").cloned().unwrap_or_default());
     if root.is_empty() || name.is_empty() || name.contains(['\\', ':', '\0']) {
         return Err(bad("要給 root 與 name"));

@@ -524,10 +524,10 @@ function lbApplyZoom() {
   const img = F("lbImg");
   if (!img) return;
   LZ.s = Math.min(5, Math.max(0.1, LZ.s));
-  // 100% 以下（縮小）不需要位移，直接置中；放大才讓它自由拖
-  if (LZ.s <= 1) { LZ.x = 0; LZ.y = 0; }
+  // 縮到比 100% 小才自動歸位；100% 以上（含 100%）都可以拖
+  if (LZ.s < 1) { LZ.x = 0; LZ.y = 0; }
   img.style.transform = `translate(${LZ.x}px, ${LZ.y}px) scale(${LZ.s})`;
-  img.style.cursor = LZ.s > 1 ? "grab" : "auto";
+  img.style.cursor = "grab";
   const pct = Math.round(LZ.s * 100);
   const r = F("lbZoomRange");
   if (r) r.value = String(Math.min(500, Math.max(10, pct)));
@@ -565,13 +565,15 @@ function lbZoomInit() {
   }, { passive: false });
   // 拖曳看圖
   stage.addEventListener("pointerdown", (e) => {
-    if (LZ.s <= 1 || e.button !== 0) return;
-    LZ.drag = { x: e.clientX - LZ.x, y: e.clientY - LZ.y };
+    if (e.button !== 0) return;
+    e.preventDefault();
+    LZ.drag = { x: e.clientX - LZ.x, y: e.clientY - LZ.y, moved: false };
     stage.setPointerCapture?.(e.pointerId);
     F("lbImg").style.cursor = "grabbing";
   });
   stage.addEventListener("pointermove", (e) => {
     if (!LZ.drag) return;
+    if (Math.abs(e.clientX - LZ.drag.x - LZ.x) > 2 || Math.abs(e.clientY - LZ.drag.y - LZ.y) > 2) LZ.drag.moved = true;
     LZ.x = e.clientX - LZ.drag.x;
     LZ.y = e.clientY - LZ.drag.y;
     lbApplyZoom();

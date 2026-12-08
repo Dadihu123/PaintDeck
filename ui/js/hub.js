@@ -266,12 +266,18 @@ function civitaiPart(c, body) {
       hb.insertBefore(c.paidB, hb.querySelector(".badge.nsfw"));
     }
     c.ft.replaceChildren();
-    // 看「目前選中的那個檔案」：已經有就只顯示已安裝，不再給下載按鈕
-    if (c.file?.installed) {
-      c.ft.append(el("span", { class: "badge ok" }, "已安裝"));
+    // 看「目前選中的那個檔案」：已經有就只顯示已下載，不再給下載按鈕。
+    // 2026-12-08：版本層級也算（後端用「來源＋模型＋版本」索引判斷，上游改過檔名也認得），
+    // 不然 LoRA 明明下載過，還一直顯示「已安裝（部分）」＋下載鈕。
+    const verDone = !!c.ver?.installed;
+    if (c.file?.installed || verDone) {
+      c.ft.append(el("span", { class: "badge ok" }, "已下載"));
+      if (verDone && c.ver?.installed_partial) {
+        c.ft.append(el("span", { class: "muted sm", title: "這個版本裡還有其他檔案沒下載；要哪個就從上面的檔案選單換過去" }, "版本內部分檔案未下載"));
+      }
       c.ft.append(el("button", {
-        class: "btn sm", type: "button", title: "這個檔案已經有了；要再抓一次就按這裡",
-        onclick: () => { if (confirm(`這台電腦已經有「${c.file.name}」了，還要再下載一次嗎？`)) download(c, c.ver, c.file); },
+        class: "btn sm", type: "button", title: "這個版本已經有了；要再抓一次就按這裡",
+        onclick: () => { if (confirm(`這台電腦已經有「${c.file?.name || c.ver?.name}」了，還要再下載一次嗎？`)) download(c, c.ver, c.file); },
       }, "重新下載"));
     } else if (c.file) {
       c.ft.append(el("button", { class: "btn sm primary", type: "button", title: c.ver?.paid ? paidTip(c.ver.paid) : "", onclick: () => download(c, c.ver, c.file) },
