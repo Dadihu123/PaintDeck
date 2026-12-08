@@ -176,24 +176,36 @@ const blurOf = (l) => !!app.state?.settings?.blur_nsfw && (!!l.nsfw || (l.previe
 let tip = null;
 // 卡匣重畫時滑鼠還停在舊的那顆上，收不到 mouseleave：重畫前先收掉
 export function hideHoverPreview() { tip?.remove(); tip = null; }
+/**
+ * 生成頁 LoRA 卡匣的懸浮預覽（2026-12-08 第二版）
+ * 使用者回報「模型頁的懸浮圖很好、LoRA 還是太小」：尺寸跟模型頁的 peekFor 對齊（最寬 1100／84vw、最高 82vh），
+ * 而且點一下就開大圖（跟 LoRA 頁卡片一樣）。
+ */
 export function hoverPreview(target, l) {
   const hide = hideHoverPreview;
+  target.title = l ? `點一下看「${title(l)}」的大圖` : "";
   target.addEventListener("mouseleave", hide);
+  target.addEventListener("click", () => { hide(); if (l) openImgView(l); });
   target.addEventListener("mouseenter", () => {
     const url = l && previewUrl(l);
     hide();
     if (!url) return;
-    // 2026-12-08：原本 200×280，XY 網格拼起來的預覽完全看不清。改成跟視窗成比例的大圖
-    // （最寬 520px、最高 72vh；視窗窄的時候自己縮），左右放不下就翻到另一邊
-    const W = Math.round(Math.min(520, Math.max(260, innerWidth * 0.42)));
-    const H = Math.round(Math.min(innerHeight * 0.72, Math.max(320, innerHeight * 0.6)));
-    const r = target.getBoundingClientRect();
-    const left = r.left - W - 12 >= 8 ? r.left - W - 12 : Math.min(r.right + 12, innerWidth - W - 8);
-    const top = Math.max(8, Math.min(r.top, innerHeight - H - 8));
     const img = el("img", { src: url, alt: "" });
-    const box = el("div", { class: "lora-tip", style: `left:${left}px;top:${top}px;max-width:${W}px;max-height:${H}px` }, img);
-    img.onerror = () => box.remove();
+    const box = el("div", { class: "lora-tip big" }, img);
     document.body.append((tip = box));
+    img.onerror = () => box.remove();
+    // 放在滑鼠右側（放不下就翻左邊），垂直置中；用實際量到的大小算，圖還沒載好就先給個估計值
+    const put = () => {
+      const w = box.offsetWidth || Math.min(1100, innerWidth * 0.84);
+      const h = box.offsetHeight || Math.min(innerHeight * 0.82, 800);
+      const r = target.getBoundingClientRect();
+      const left = r.right + 14 + w <= innerWidth - 8 ? r.right + 14 : Math.max(8, r.left - w - 14);
+      const top = Math.max(8, Math.min(r.top, innerHeight - h - 8));
+      box.style.left = `${left}px`;
+      box.style.top = `${top}px`;
+    };
+    put();
+    if (!img.complete) img.addEventListener("load", put, { once: true });
   });
 }
 

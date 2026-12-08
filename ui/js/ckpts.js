@@ -6,7 +6,7 @@
 //   清單：/api/models/inventory（掃硬碟；ComfyUI 沒開也讀得到）
 //   備忘：GET/POST /api/models/meta（2026-12-06 加的主程式路由，存在 anima.db 的 model_meta 表）
 //         顯示名稱、我的備註、標籤、分類、收藏、伴生圖都在這裡；開頁一次讀完，之後每次只送改到的那一欄
-import { $, el, api, toast, debounce, fmtBytes, pickFile, uploadFile, peekFor, tipFor } from "./util.js";
+import { $, el, api, toast, debounce, fmtBytes, pickFile, uploadFile, peekFor, tipFor, siteAnchor, webUrl } from "./util.js";
 import { app } from "./state.js";
 
 const META = "/api/models/meta";
@@ -209,10 +209,11 @@ function card(it) {
         el("button", { class: "btn sm", type: "button", title: "挑一張圖當這顆模型的伴生圖：上傳，或從圖庫挑", onclick: () => pickPreview(it) }, "換伴生圖"),
         el("button", { class: "btn sm", type: "button", title: canGenerate(it) ? "開生成頁的「模型預設」：步數、CFG、尺寸…切到這顆時自動套用" : "這顆不在生成頁的模型選單裡", disabled: !canGenerate(it), onclick: () => defaultsFor(it) }, "預設參數"),
         el("button", { class: "btn sm", type: "button", title: it.root, onclick: () => reveal(it) }, "開資料夾"),
-        // 官網／C 站連結（掃描模型時寫進 model_meta.source_url）
-        (metaOf(it).source_url ? el("button", { class: "btn sm", type: "button", title: metaOf(it).source_url, onclick: () => window.open(metaOf(it).source_url, "_blank", "noopener") }, "網站") : null),
+        // 官網／C 站連結：跟 LoRA 頁同一顆 ↗ 圖示（util.js 的 siteAnchor），
+        // 網域自動用 civitai.red（.com 會擋掉部分模型頁），按住 Shift 點換 .com
+        (metaOf(it).source_url ? siteAnchor(metaOf(it).source_url, `在 C 站開啟：${webUrl(metaOf(it).source_url)}`) : null),
         // 刪除（2026-12-08 使用者要的）：跟 LoRA 一樣搬到「待刪除\模型」，不是直接刪掉，後悔還撈得回來
-        el("button", { class: "btn sm", type: "button", title: "搬到「待刪除\\模型」（不是直接刪掉，後悔還撈得回來）", onclick: () => remove(it) }, "刪除"),
+        el("button", { class: "btn sm danger", type: "button", title: "搬到「待刪除\\模型」（不是真的刪，搬回去就能再用）", onclick: () => remove(it) }, "移到待刪除"),
         el("button", { class: "icon", type: "button", title: "收藏", "aria-label": "收藏", onclick: () => toggleFav(it) }, favOf(it) ? "★" : "☆"))));
 }
 
