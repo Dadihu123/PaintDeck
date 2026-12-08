@@ -84,5 +84,8 @@
 - `/api/state` 是「現在有什麼」的總入口（模型清單、LoRA、連線狀態）。
 - 模型頁的伴生圖：模型旁邊的同名圖（`.png`／`.jpg`／`.webp`，`.preview.png` 最優先）會自動被採用；
   使用者手動挑的存在 `model_meta.preview`（`img:` = input 檔、`gal:` = 圖庫 id），優先於同名圖。
-- 模型／LoRA 的「已下載」判斷有兩種來源：磁碟檔名，以及 `hub_files`（來源＋模型＋版本）索引；
-  索引是為了上游改檔名後還認得，寫入時不要只寫檔名。
+- 模型／LoRA 的「已下載」**只認 `hub_files` 索引**（來源＋模型＋版本＋檔名）。
+  不要用「磁碟上有同名檔」判斷：C 站很多版本共用通用檔名（`Checkpoint.safetensors`、`Checkpoint Diffusion Model.safetensors`），
+  2026-12 就發生過 SmutKaster V2/V3 因為本機有別的模型的 `Checkpoint.safetensors` 而被誤標成已下載。
+- 模型的顯示名稱：`model_meta.title`（模型頁寫的「模型 · 版本」）優先，其次檔頭（GGUF 的 `general.name`），
+  最後才是檔名。生成頁與模型頁都用同一套順序。
