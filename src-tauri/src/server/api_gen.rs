@@ -86,6 +86,16 @@ pub async fn state(State(app): State<Shared>) -> ApiResult {
         .iter()
         .map(|n| (n.clone(), json!(families::family_of(&unet_roots, n))))
         .collect();
+    // 生成頁的模型選單要顯示「模型頁那個名字」（GGUF 的 general.name／safetensors 的 modelspec.title），
+    // 檔名常常是下載當下的舊名字，認不出是誰（2026-12-09 使用者回報）
+    let unet_titles: Map<String, Value> = unets
+        .iter()
+        .filter_map(|n| families::title_of(&unet_roots, n).map(|t| (n.clone(), json!(t))))
+        .collect();
+    if !unet_titles.is_empty() {
+        models.insert("unet_titles".into(), Value::Object(unet_titles));
+    }
+
     let turbo = |n: &str| graphs::is_turbo_lora(n) && lfam[n] == ANIMA;
     let covers = crate::lora_cover::load(&p.res);
     let loras: Vec<Value> = loras_all

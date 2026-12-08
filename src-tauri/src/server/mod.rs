@@ -412,6 +412,8 @@ pub fn router(app: Shared) -> Router {
         .route("/api/models/inventory", get(api_models::inventory))
         .route("/api/models/defaults", post(api_models::defaults_set))
         .route("/api/models/local-preview", get(api_models::local_preview))
+        .route("/api/models/bind", post(api_models::bind))
+        .route("/api/models/rename", post(api_models::rename))
         .route("/api/models/meta", get(api_models::meta_all).post(api_models::meta_set))
         // 工坊（2026-12-07）：BEN3 摳圖，繪匣自己跑 onnxruntime，不佔 ComfyUI 佇列
         .route("/api/workshop/matte/status", get(api_workshop::matte_status))

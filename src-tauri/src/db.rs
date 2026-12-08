@@ -851,6 +851,15 @@ impl Db {
             .collect())
     }
 
+    /// 模型檔改名／搬位置時，把索引指向新路徑（檔名也一起換）
+    pub fn hub_files_retarget(&self, old_path: &str, new_path: &str, new_file: &str) -> DbResult<usize> {
+        let n = self.run(
+            "UPDATE hub_files SET path = ?1, file_name = ?2 WHERE path = ?3",
+            params![new_path, new_file, old_path],
+        )?;
+        Ok(n.max(0) as usize)
+    }
+
     pub fn hub_file_drop(&self, source: &str, model_id: &str, version_id: &str, file_name: &str) -> DbResult<()> {
         self.run(
             "DELETE FROM hub_files WHERE source = ?1 AND model_id = ?2 AND version_id = ?3 AND file_name = ?4",

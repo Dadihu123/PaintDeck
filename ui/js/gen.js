@@ -634,7 +634,13 @@ function fillModels(m) {
     const items = (m.unets || []).filter((x) => fams[x] === key);
     if (!items.length) continue;
     const og = el("optgroup", { label });
-    for (const x of items) og.append(el("option", { value: x }, x.replace(/\.safetensors$/, "")));
+    // 顯示「模型頁那個名字」（GGUF 的 general.name／safetensors 的 modelspec.title），沒有才退回檔名。
+    // 檔名常常是下載當下的舊名字（Checkpoint Diffusion Model.gguf 其實是 Realism V2.5），選單裡認不出來。
+    const titles = m.unet_titles || {};
+    for (const x of items) {
+      const shown = titles[x] || x.replace(/\.(safetensors|gguf|sft)$/i, "");
+      og.append(el("option", { value: x, title: x }, shown));
+    }
     sel.append(og);
   }
   const flows = m.image_workflows || [];

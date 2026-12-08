@@ -147,12 +147,15 @@ pub async fn sources(State(app): State<Shared>) -> ApiResult {
 
 /// 已經下載過的「來源:模型:版本」（DB 的 hub_files ＋ LoRA 資訊裡的 modelId/versionId）。
 /// 檔名比對不夠用：上游改過檔名、或我們以前用標題命名時，明明有的版本會被當成沒下載。
-fn installed_keys(app: &Shared) -> HashSet<String> {
+fn installed_keys(app: &Shared) -> (HashSet<String>, HashSet<String>) {
+    // 版本鍵 "來源:模型:版本"、檔案鍵 "來源:模型:版本:檔名"
     let mut out = HashSet::new();
-    for (source, model, ver, _file, path) in app.db.hub_files().unwrap_or_default() {
+    let mut files = HashSet::new();
+    for (source, model, ver, file, path) in app.db.hub_files().unwrap_or_default() {
         // 有記路徑的要確認檔案還在（使用者可能自己刪了）；空路徑＝手動標記
         if path.is_empty() || Path::new(&path).is_file() {
             out.insert(format!("{source}:{model}:{ver}"));
+            files.insert(format!("{source}:{model}:{ver}:{file}").to_lowercase());
         }
     }
     // LoRA 資訊也記了 modelId／versionId（下載時寫的）：檔名被改過、搬到子資料夾時靠這個認。
@@ -168,13 +171,18 @@ fn installed_keys(app: &Shared) -> HashSet<String> {
             out.insert(format!("civitai:{a}:{b}"));
         }
     }
-    out
+    (out, files)
 }
 
-/// 這台電腦已經有的模型檔名（小寫）：loras、主模型、VAE、文字編碼器的資料夾（含外部模型資料夾），最多往下看 4 層
-fn installed(app: &Shared) -> HashSet<String> {
+/// 這台電腦已經有的模型檔名（小寫）：loras、主模型、VAE、文字編碼器的資料夾（含外部模型資料夾），最多往下看 4 層。
+/// 只給「匯入的工作流缺哪些模型」用；下載中心的已安裝狀態一律看 hub_files 索引，
+/// 不要用檔名比對（C 站很多版本共用通用檔名，會把別的模型誤判成已下載）。
+fn files_on_disk(app: &Shared) -> HashSet<String> {
     let models = app.paths.comfy_root.join("models");
-    let mut roots: Vec<PathBuf> = ["loras", "diffusion_models", "unet", "checkpoints", "vae", "text_encoders", "clip"].iter().map(|k| models.join(k)).collect();
+    let mut roots: Vec<PathBuf> = ["loras", "diffusion_models", "unet", "checkpoints", "vae", "text_encoders", "clip"]
+        .iter()
+        .map(|k| models.join(k))
+        .collect();
     roots.extend(super::api_wf::model_roots(&app.paths));
     for k in ["loras", "vae", "text_encoders"] {
         roots.extend(crate::model_dirs::roots(k));
@@ -211,7 +219,7 @@ fn civitai_modelish(f: &Value) -> bool {
 /// 每筆（和每個版本）標上 installed。
 /// 版本層級＝這個版本的「模型檔」全部都在（不是只看 primary）：同一個版本常同時有 bf16 與 int8，
 /// 只裝了 int8 就標成已安裝的話，想換 bf16 的人會被擋住（使用者實測回報）。
-fn mark_installed(items: &mut [Value], have: &HashSet<String>, keys: &HashSet<String>) {
+fn mark_installed(items: &mut [Value], keys: &HashSet<String>, file_keys: &HashSet<String>) {
     for it in items.iter_mut() {
         let mut any = false;
         // 「來源:模型編號」先抓好：下面 vs 會可變借用 it，不能在裡面再讀 it
@@ -221,15 +229,24 @@ fn mark_installed(items: &mut [Value], have: &HashSet<String>, keys: &HashSet<St
         );
         if let Some(vs) = it["versions"].as_array_mut() {
             for v in vs.iter_mut() {
+                let vid = v["id"].as_i64().map(|x| x.to_string()).or_else(|| v["id"].as_str().map(str::to_owned)).unwrap_or_default();
                 // 先用不可變借用算出每個檔案的狀態，再可變寫回（借用不能重疊）
                 let (per_file, present, total) = {
                     let files: Vec<&Value> = match v["files"].as_array() {
                         Some(a) => a.iter().collect(),
                         None => Vec::new(),
                     };
+                    // 逐檔也只看索引（來源＋模型＋版本＋檔名），不看磁碟上有沒有同名檔：
+                    // C 站很多版本共用通用檔名（SmutKaster V2/V3 都叫 Checkpoint.safetensors），
+                    // 用檔名比對會把別的模型誤認成已下載。
                     let per_file: Vec<bool> = files
                         .iter()
-                        .map(|f| f["name"].as_str().is_some_and(|n| have.contains(&n.to_lowercase())))
+                        .map(|f| {
+                            f["name"]
+                                .as_str()
+                                .map(|n| format!("{src}:{mid}:{vid}:{}", n.to_lowercase()))
+                                .is_some_and(|k| file_keys.contains(&k))
+                        })
                         .collect();
                     // 「模型檔」＝非文字編碼器／VAE；一個都沒有就退回 primary（或整個版本只有一個檔）
                     let mut idx: Vec<usize> = files
@@ -255,10 +272,7 @@ fn mark_installed(items: &mut [Value], have: &HashSet<String>, keys: &HashSet<St
                     }
                 }
                 // 索引說這個版本下載過，就算檔名對不上也算已安裝（上游改名、舊版用標題命名都涵蓋）
-                let key_hit = {
-                    let vid = v["id"].as_i64().map(|x| x.to_string()).or_else(|| v["id"].as_str().map(str::to_owned)).unwrap_or_default();
-                    !mid.is_empty() && !vid.is_empty() && keys.contains(&format!("{src}:{mid}:{vid}"))
-                };
+                let key_hit = !mid.is_empty() && !vid.is_empty() && keys.contains(&format!("{src}:{mid}:{vid}"));
                 // installed＝至少一個（介面要看得到「已有」）；partial＝只有一部分（例如只有 int8）
                 let hit = present > 0 || key_hit;
                 let all = total > 0 && present == total;
@@ -317,11 +331,9 @@ pub async fn search(State(app): State<Shared>, Query(m): Query<HashMap<String, S
         }
     };
     if kind != "workflow" {
-        let a = app.clone();
-        let have = blocking(move || installed(&a)).await;
-        let keys = installed_keys(&app);
+        let (keys, file_keys) = installed_keys(&app);
         if let Some(items) = out["items"].as_array_mut() {
-            mark_installed(items, &have, &keys);
+            mark_installed(items, &keys, &file_keys);
         }
     }
     ok(out)
@@ -390,10 +402,12 @@ pub async fn files(State(app): State<Shared>, Query(m): Query<HashMap<String, St
     let r = rb.timeout(Duration::from_secs(40)).send().await.map_err(|e| bad(crate::net::explain(&e, mh::MS_API)))?;
     let v: Value = r.json().await.map_err(|_| bad("魔塔的檔案清單看不懂"))?;
     let mut fs = mh::ms_files(&v, id).map_err(bad)?;
-    let a = app.clone();
-    let have = blocking(move || installed(&a)).await;
+    // 一樣只認索引：檔名比對會把別的模型誤認成已下載
+    let (_, file_keys) = installed_keys(&app);
     for f in fs.iter_mut() {
-        f["installed"] = json!(f["name"].as_str().is_some_and(|n| have.contains(&n.to_lowercase())));
+        let path = f["path"].as_str().unwrap_or("");
+        let name = f["name"].as_str().unwrap_or("");
+        f["installed"] = json!(file_keys.contains(&format!("modelscope:{id}:{path}:{name}").to_lowercase()));
     }
     ok(json!({"files": fs}))
 }
@@ -478,9 +492,20 @@ pub async fn download(State(app): State<Shared>, Body(b): Body) -> ApiResult {
                 b["version"].as_i64().map(|i| i.to_string()).unwrap_or_default(),
                 name.clone(),
             );
+            let app2 = app.clone();
+            let (mid2, vid2) = (model_id, b["version"].as_i64());
             let done: super::api_models::OnPlaced = Box::new(move |res: &Value| {
                 let path = res["path"].as_str().unwrap_or("");
                 let _ = db.hub_file_set(&src, &mid, &vid, &fname, path);
+                // 抓完自動補「來源連結＋伴生圖」（2026-12-09）：不然每顆都要自己去模型頁點綁定
+                if !path.is_empty() {
+                    let (a, p) = (app2.clone(), PathBuf::from(path));
+                    tokio::spawn(async move {
+                        if let Ok(v) = super::api_models::fetch_civitai_version(&a, mid2, vid2).await {
+                            super::api_models::enrich_from_version(a.clone(), p, v, None).await;
+                        }
+                    });
+                }
             });
             let k = super::api_models::Known { url, name, size, sha256: sha, kind: class, sub: None, bearer: Some(key).filter(|k| !k.is_empty()), cookie: None };
             ok(json!({"ok": true, "via": "models", "id": super::api_models::download_known(&app, k, Some(done))}))
@@ -612,7 +637,7 @@ pub(super) fn missing_models(app: &Shared, graph: &Value) -> Vec<Value> {
         ("lora_name", "lora"), ("unet_name", "model"), ("ckpt_name", "model"), ("vae_name", "vae"),
         ("clip_name", "te"), ("clip_name1", "te"), ("clip_name2", "te"), ("clip_name3", "te"),
     ];
-    let have = installed(app);
+    let have = files_on_disk(app);
     let mut out: Vec<Value> = vec![];
     for n in graph.as_object().into_iter().flat_map(|m| m.values()) {
         for (k, kind) in FIELDS {
@@ -754,15 +779,20 @@ mod tests {
     fn url_and_installed_marks() {
         assert!(civitai_url_ok("https://civitai.com/api/download/models/123?type=VAE"));
         assert!(!civitai_url_ok("https://evil.com/api/download/models/1") && !civitai_url_ok("http://civitai.com/api/download/models/1"));
-        let have: HashSet<String> = ["cute.safetensors".to_string()].into_iter().collect();
-        let mut items = vec![json!({"id": 7, "source": "civitai", "versions": [{"id": 1, "files": [{"name": "Cute.safetensors", "primary": true}]}, {"id": 2, "files": [{"name": "x.safetensors", "primary": true}]}]})];
-        mark_installed(&mut items, &have, &HashSet::new());
-        assert_eq!((items[0]["installed"].as_bool(), items[0]["versions"][1]["installed"].as_bool()), (Some(true), Some(false)));
-        // 檔名完全對不上，但索引說這個版本下載過（上游改名、舊版用標題命名）：還是要標成已安裝
+        // 只有索引算數：版本 2 有索引 → 已安裝；版本 1 沒有 → 未安裝
         let keys: HashSet<String> = ["civitai:7:2".to_string()].into_iter().collect();
+        let files: HashSet<String> = ["civitai:7:2:x.safetensors".to_string()].into_iter().collect();
+        let mut items = vec![json!({"id": 7, "source": "civitai", "versions": [{"id": 1, "files": [{"name": "Cute.safetensors", "primary": true}]}, {"id": 2, "files": [{"name": "x.safetensors", "primary": true}]}]})];
+        mark_installed(&mut items, &keys, &files);
+        assert_eq!((items[0]["installed"].as_bool(), items[0]["versions"][1]["installed"].as_bool()), (Some(true), Some(false)));
+        // 檔名完全不一樣，但版本索引命中：還是要標成已安裝（上游改名）
         let mut items2 = vec![json!({"id": 7, "source": "civitai", "versions": [{"id": 2, "files": [{"name": "renamed.safetensors", "primary": true}]}]})];
-        mark_installed(&mut items2, &HashSet::new(), &keys);
+        mark_installed(&mut items2, &keys, &HashSet::new());
         assert_eq!(items2[0]["versions"][0]["installed"].as_bool(), Some(true), "索引命中要看得到已安裝");
+        // 沒有索引、只有同名檔（別人的 Checkpoint.safetensors）：不能算已安裝（SmutKaster 的教訓）
+        let mut items3 = vec![json!({"id": 9, "source": "civitai", "versions": [{"id": 3, "files": [{"name": "Checkpoint.safetensors", "primary": true}]}]})];
+        mark_installed(&mut items3, &HashSet::new(), &HashSet::new());
+        assert_eq!(items3[0]["versions"][0]["installed"].as_bool(), Some(false), "同名檔不能跨模型誤判");
     }
 
     #[test]

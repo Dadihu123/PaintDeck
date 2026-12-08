@@ -556,6 +556,222 @@ pub async fn local_preview(Query(q): Query<HashMap<String, String>>) -> ApiResul
     file_response(path, Some("max-age=86400")).await
 }
 
+// ---------------------------------------------------------------- 綁定 C 站／補伴生圖／改名（2026-12-09）
+// 使用者要的三件事：
+//   1. 已下載的模型可以手動貼網址綁定（跟 LoRA 一樣）
+//   2. 從下載中心抓回來的模型要自動補「來源連結＋伴生圖」，不必一顆一顆點
+//   3. 檔名跟 C 站差很多的可以改名，而且**所有引用一起改**（模型預設參數、索引、備忘）
+
+/// 從 C 站網址抓 (模型編號, 版本編號)：支援 civitai.com 與 civitai.red、有或沒有 ?modelVersionId=
+fn parse_civitai_url(raw: &str) -> Result<(i64, Option<i64>), ApiError> {
+    let url = raw.trim();
+    let is_cv = url.starts_with("https://civitai.com/") || url.starts_with("https://civitai.red/")
+        || url.starts_with("http://civitai.com/") || url.starts_with("http://civitai.red/");
+    if !is_cv {
+        return Err(bad("要貼 C 站的模型頁網址（https://civitai.com/models/123 或 .red 都可以）"));
+    }
+    let rest = url.split("/models/").nth(1).ok_or_else(|| bad("網址裡找不到 /models/編號"))?;
+    let id_str: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let model_id: i64 = id_str.parse().map_err(|_| bad("模型編號看不懂"))?;
+    let version_id = url
+        .split("modelVersionId=")
+        .nth(1)
+        .and_then(|t| t.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse::<i64>().ok());
+    Ok((model_id, version_id))
+}
+
+/// 問 C 站要一個版本的資料（優先給 version_id；沒給就取第一個版本）
+pub(crate) async fn fetch_civitai_version(app: &Shared, model_id: i64, version_id: Option<i64>) -> Result<Value, ApiError> {
+    let key = settings::civitai_key(&settings::load(&app.paths.settings));
+    let client = reqwest::Client::builder()
+        .proxy(crate::net::proxy())
+        .user_agent("Mozilla/5.0 (anima-app bind)")
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| internal(e.to_string()))?;
+    let mut rb = client.get(format!("https://civitai.com/api/v1/models/{model_id}"));
+    if !key.is_empty() {
+        rb = rb.bearer_auth(&key);
+    }
+    let v: Value = rb.send().await.map_err(|e| bad(crate::net::explain(&e, "civitai.com")))?
+        .json().await.map_err(|_| bad("C 站回應看不懂（可能改版了）"))?;
+    let vers = v["modelVersions"].as_array().cloned().unwrap_or_default();
+    let pick = version_id
+        .and_then(|id| vers.iter().find(|x| x["id"].as_i64() == Some(id)).cloned())
+        .or_else(|| vers.first().cloned())
+        .ok_or_else(|| not_found("這個模型沒有版本資料"))?;
+    Ok(json!({
+        "model_id": model_id,
+        "model_name": v["name"],
+        "id": pick["id"],
+        "name": pick["name"],
+        "baseModel": pick["baseModel"],
+        "files": pick["files"],
+        "images": pick["images"],
+    }))
+}
+
+/// 把 C 站版本的圖抓下來放模型旁邊（`<檔名去副檔名>.png`）——模型頁會自動拿來當伴生圖
+async fn fetch_preview(app: &Shared, version: &Value, model_path: &Path) -> Option<PathBuf> {
+    let stem = model_path.file_stem()?.to_str()?.to_string();
+    let dest = model_path.with_file_name(format!("{stem}.png"));
+    if dest.is_file() {
+        return Some(dest);
+    }
+    let imgs = version["images"].as_array()?;
+    if imgs.is_empty() {
+        return None;
+    }
+    let mut sorted: Vec<&Value> = imgs.iter().collect();
+    sorted.sort_by_key(|i| i.get("nsfwLevel").and_then(Value::as_i64).unwrap_or(1));
+    let url = sorted.first()?.get("url")?.as_str()?.to_string();
+    let client = reqwest::Client::builder()
+        .proxy(crate::net::proxy())
+        .user_agent("Mozilla/5.0 (anima-app preview)")
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .build()
+        .ok()?;
+    let bytes = client.get(&url).send().await.ok()?.bytes().await.ok()?;
+    if bytes.len() < 1024 {
+        return None;
+    }
+    let _ = app;
+    std::fs::write(&dest, &bytes).ok()?;
+    Some(dest)
+}
+
+/// 把「來源＋名稱」寫進 model_meta（不覆蓋使用者自己寫的標題）
+fn stamp_meta(app: &Shared, name: &str, url: &str, title: Option<&str>) {
+    let mut meta = app.db.model_meta().ok().and_then(|m| m.get(name).and_then(Value::as_object).cloned()).unwrap_or_default();
+    meta.insert("source_url".into(), json!(url));
+    if let Some(t) = title.filter(|t| !t.is_empty()) {
+        if meta.get("title").and_then(Value::as_str).is_none_or(str::is_empty) {
+            meta.insert("title".into(), json!(t.chars().take(120).collect::<String>()));
+        }
+    }
+    if let Ok(v) = serde_json::to_value(Map::from_iter(meta)) {
+        let _ = app.db.set_model_meta(name, &v);
+    }
+}
+
+/// 掃描／綁定／下載完成後共用：補索引、連結、伴生圖
+pub(crate) async fn enrich_from_version(app: Shared, path: PathBuf, version: Value, prefer_file: Option<String>) {
+    let model_id = version["model_id"].as_i64().unwrap_or(0);
+    let vid = version["id"].as_i64().unwrap_or(0);
+    let mname = version["model_name"].as_str().unwrap_or("").trim().to_string();
+    let vname = version["name"].as_str().unwrap_or("").trim().to_string();
+    let file_name = prefer_file
+        .filter(|f| !f.is_empty())
+        .or_else(|| path.file_name().map(|f| f.to_string_lossy().to_string()))
+        .unwrap_or_default();
+    let _ = app.db.hub_file_set("civitai", &model_id.to_string(), &vid.to_string(), &file_name, &path.to_string_lossy());
+    let url = format!("https://civitai.com/models/{model_id}?modelVersionId={vid}");
+    let title = if vname.is_empty() || vname.eq_ignore_ascii_case("default") { mname.clone() } else { format!("{mname} · {vname}") };
+    // model_meta 的鍵＝模型總覽的寫法（子資料夾用 /）
+    let key = path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    stamp_meta(&app, &key, &url, Some(&title));
+    let _ = fetch_preview(&app, &version, &path).await;
+}
+
+/// POST /api/models/bind {root, name, url, rename?}：貼 C 站網址補連結＋伴生圖（可順便改名）
+pub async fn bind(State(app): State<Shared>, Body(body): Body) -> ApiResult {
+    let (root, name) = (body["root"].as_str().unwrap_or("").to_string(), body["name"].as_str().unwrap_or("").to_string());
+    let url = body["url"].as_str().unwrap_or("");
+    if root.is_empty() || name.is_empty() {
+        return Err(bad("要給 root 與 name"));
+    }
+    let (model_id, vid) = parse_civitai_url(url)?;
+    let version = fetch_civitai_version(&app, model_id, vid).await?;
+    let base = Path::new(&root).canonicalize().map_err(|_| not_found("模型資料夾不存在"))?;
+    let path = base.join(&name);
+    if !crate::cache::safe_path(&base, &path) || !path.is_file() {
+        return Err(not_found("找不到這個模型檔"));
+    }
+    let mut renamed = Value::Null;
+    // 要不要順便改成 C 站的檔名（只改檔名，不動資料夾）
+    let want_rename = body["rename"].as_bool().unwrap_or(false);
+    let final_path = if want_rename {
+        let cv_name = version["files"].as_array().into_iter().flatten()
+            .find(|f| f["name"].as_str().is_some_and(|n| n.to_lowercase() == name.to_lowercase()))
+            .or_else(|| version["files"].as_array().and_then(|a| a.iter().find(|f| f["primary"] == true)))
+            .or_else(|| version["files"].as_array().and_then(|a| a.first()))
+            .and_then(|f| f["name"].as_str())
+            .map(|s| super::basename(s));
+        match cv_name {
+            Some(n) if !n.is_empty() && n.to_lowercase() != name.to_lowercase() => {
+                let p = rename_one(&app, &root, &name, &n).await?;
+                renamed = json!({"old": name, "new": n});
+                p
+            }
+            _ => path.clone(),
+        }
+    } else {
+        path.clone()
+    };
+    let fname = final_path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or(name.clone());
+    enrich_from_version(app.clone(), final_path.clone(), version.clone(), Some(fname)).await;
+    ok(json!({"ok": true, "model": version["model_name"], "version": version["name"],
+        "site": format!("https://civitai.com/models/{model_id}?modelVersionId={}", version["id"]),
+        "renamed": renamed, "preview": final_path.with_file_name(format!("{}.png", final_path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default())).to_string_lossy()}))
+}
+
+/// POST /api/models/rename {root, name, new_name}：改檔名，並同步所有引用
+pub async fn rename(State(app): State<Shared>, Body(body): Body) -> ApiResult {
+    let (root, name, new_name) = (
+        body["root"].as_str().unwrap_or("").to_string(),
+        body["name"].as_str().unwrap_or("").to_string(),
+        body["new_name"].as_str().unwrap_or("").trim().to_string(),
+    );
+    if root.is_empty() || name.is_empty() || new_name.is_empty() {
+        return Err(bad("要給 root、name、new_name"));
+    }
+    let path = rename_one(&app, &root, &name, &new_name).await?;
+    ok(json!({"ok": true, "path": path.to_string_lossy()}))
+}
+
+/// 改名本體：檔案搬好之後，把 model_meta／hub_files／model_defaults 的引用一起換掉
+async fn rename_one(app: &Shared, root: &str, name: &str, new_name: &str) -> Result<PathBuf, ApiError> {
+    if new_name.contains(['/', '\\', ':', '\0']) || new_name.starts_with('.') || !model_dirs::is_model_file(Path::new(new_name)) {
+        return Err(bad("新檔名不合法（不能有路徑、要是模型檔）"));
+    }
+    let base = Path::new(root).canonicalize().map_err(|_| not_found("模型資料夾不存在"))?;
+    let src = base.join(name);
+    if !crate::cache::safe_path(&base, &src) || !src.is_file() {
+        return Err(not_found("找不到這個模型檔"));
+    }
+    let dst = src.with_file_name(new_name);
+    if dst.exists() {
+        return Err(bad(format!("{new_name} 已經有了，換一個名字")));
+    }
+    let _g = DIRS_LOCK.lock().await;
+    std::fs::rename(&src, &dst).map_err(model_delete_error)?;
+    *OTHER_FAMILIES.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    drop(_g);
+    // 1) 備忘（model_meta）：鍵是「子資料夾/檔名」
+    let old_key = name.to_string();
+    let new_key = Path::new(name).parent().filter(|p| !p.as_os_str().is_empty())
+        .map(|p| format!("{}/{}", p.to_string_lossy().replace('\\', "/"), new_name))
+        .unwrap_or_else(|| new_name.to_string());
+    if let Some(meta) = app.db.model_meta().ok().and_then(|m| m.get(&old_key).cloned()) {
+        let _ = app.db.set_model_meta(&new_key, &meta);
+        let _ = app.db.drop_model_meta(&old_key);
+    }
+    // 2) 下載索引：路徑與檔名
+    let _ = app.db.hub_files_retarget(&src.to_string_lossy(), &dst.to_string_lossy(), new_name);
+    // 3) 設定裡的模型預設參數（切到這顆模型時自動套用的那組）
+    let mut s = settings::load(&app.paths.settings);
+    if let Some(all) = s.get("model_defaults").and_then(Value::as_object).cloned() {
+        if let Some(p) = all.get(&old_key).cloned() {
+            let mut all2 = all.clone();
+            all2.remove(&old_key);
+            all2.insert(new_key.clone(), p);
+            s.insert("model_defaults".into(), Value::Object(all2));
+            let _ = settings::save(&app.paths.settings, &s);
+        }
+    }
+    Ok(dst)
+}
+
 pub async fn classify(Body(body): Body) -> ApiResult {
     let p = PathBuf::from(body["path"].as_str().unwrap_or("").trim().trim_matches('"'));
     if !p.is_file() {

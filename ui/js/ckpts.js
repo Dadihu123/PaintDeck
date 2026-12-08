@@ -209,12 +209,28 @@ function card(it) {
         el("button", { class: "btn sm", type: "button", title: "挑一張圖當這顆模型的伴生圖：上傳，或從圖庫挑", onclick: () => pickPreview(it) }, "換伴生圖"),
         el("button", { class: "btn sm", type: "button", title: canGenerate(it) ? "開生成頁的「模型預設」：步數、CFG、尺寸…切到這顆時自動套用" : "這顆不在生成頁的模型選單裡", disabled: !canGenerate(it), onclick: () => defaultsFor(it) }, "預設參數"),
         el("button", { class: "btn sm", type: "button", title: it.root, onclick: () => reveal(it) }, "開資料夾"),
+        // 已經下載的模型也可以手動貼網址綁定（跟 LoRA 一樣）：補來源連結、伴生圖，可順便改成 C 站的檔名
+        el("button", { class: "btn sm", type: "button", title: "貼上 C 站模型頁網址：補來源連結與伴生圖（可以順便改成 C 站的檔名）", onclick: () => bindUrl(it) }, metaOf(it).source_url ? "換連結" : "綁定網址"),
         // 官網／C 站連結：跟 LoRA 頁同一顆 ↗ 圖示（util.js 的 siteAnchor），
         // 網域自動用 civitai.red（.com 會擋掉部分模型頁），按住 Shift 點換 .com
         (metaOf(it).source_url ? siteAnchor(metaOf(it).source_url, `在 C 站開啟：${webUrl(metaOf(it).source_url)}`) : null),
         // 刪除（2026-12-08 使用者要的）：跟 LoRA 一樣搬到「待刪除\模型」，不是直接刪掉，後悔還撈得回來
         el("button", { class: "btn sm danger", type: "button", title: "搬到「待刪除\\模型」（不是真的刪，搬回去就能再用）", onclick: () => remove(it) }, "移到待刪除"),
         el("button", { class: "icon", type: "button", title: "收藏", "aria-label": "收藏", onclick: () => toggleFav(it) }, favOf(it) ? "★" : "☆"))));
+}
+
+/** 手動綁定：貼 C 站網址 → 抓版本資料、補來源與伴生圖；可選擇順便改成 C 站的檔名 */
+async function bindUrl(it) {
+  const url = window.prompt("貼上 C 站模型頁網址（civitai.com 或 civitai.red 都可以）", metaOf(it).source_url || "");
+  if (!url) return;
+  const renaming = window.confirm("要不要順便把檔名改成 C 站上的名稱？\n（會一起更新模型預設參數、索引與備忘；不改也可以）");
+  try {
+    const r = await api("/api/models/bind", { json: { root: it.root, name: it.name, url: url.trim(), rename: renaming }, timeout: 120000 });
+    toast(`已綁定：${r.model || ""} ${r.version || ""}${r.renamed ? `，檔名改成 ${r.renamed.new}` : ""}`, "ok");
+    load(true);
+  } catch (e) {
+    toast(`綁定失敗：${e.message}`, "err");
+  }
 }
 
 async function remove(it) {

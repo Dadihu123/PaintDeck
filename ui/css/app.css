@@ -2697,7 +2697,8 @@ html.solo .side-nav { display: none; }
 .lb-stage img.blur { filter: blur(22px); }
 .lb-stage img.blur:hover { filter: none; }
 .lb-stage.zoomed { cursor: grab; }
-.lb-zoom { position: fixed; left: 50%; bottom: 76px; transform: translateX(-50%); z-index: 40;
+/* 置中基準是「圖片區」，不是整個視窗：右側資訊欄 360px，所以要往左偏 180px */
+.lb-zoom { position: fixed; left: calc(50% - 180px); bottom: 76px; transform: translateX(-50%); z-index: 40;
   display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px;
   background: color-mix(in srgb, var(--case) 86%, transparent); backdrop-filter: blur(4px);
   border: 1px solid var(--key-dark-side); box-shadow: 0 4px 14px rgba(0,0,0,.45); }
@@ -2715,3 +2716,6 @@ html.solo .side-nav { display: none; }
 /* 工坊工作區（2026-12-08 二次修正）：內容區至少要吃掉視窗高度，
    不然在 1080p／2K 上下面會留一大片（原本只有 iframe 的 min-height 撐著） */
 #page-workshop .ws-stage { min-height: calc(100vh - 250px); }
+
+/* 燈箱縮放列在窄版（資訊欄改到圖片下方）回到視窗中央 */
+@media (max-width: 900px) { .lb-zoom { left: 50%; } }
