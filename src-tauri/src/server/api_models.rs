@@ -696,7 +696,7 @@ pub async fn bind(State(app): State<Shared>, Body(body): Body) -> ApiResult {
             .or_else(|| version["files"].as_array().and_then(|a| a.iter().find(|f| f["primary"] == true)))
             .or_else(|| version["files"].as_array().and_then(|a| a.first()))
             .and_then(|f| f["name"].as_str())
-            .map(|s| super::basename(s));
+            .map(super::basename);
         match cv_name {
             Some(n) if !n.is_empty() && n.to_lowercase() != name.to_lowercase() => {
                 let p = rename_one(&app, &root, &name, &n).await?;
