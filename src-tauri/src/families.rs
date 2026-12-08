@@ -1936,10 +1936,11 @@ mod tests {
     }
 
 
-    /// Krea 2 轉成的 GGUF（2026-12-08 使用者下載的那顆）：張量命名跟 MOSS 撞在一起，
-    /// 靠 general.description 認；檔名是舊名字時模型頁要用 general.name 顯示
+    /// MOSS 轉成的 GGUF（2026-12-08 使用者下載的那顆 Q4_0）：張量命名 layers.N.proj.qkv、
+    /// 檔頭寫 qwen_image。ComfyUI 載入時也是報 MOSSImage，所以家族要認成 MOSS；
+    /// 檔名是舊名字時，模型頁要用 general.name 顯示。
     #[test]
-    fn krea2_gguf_from_description_and_title() {
+    fn moss_gguf_and_file_title() {
         let f = Tmp::new(
             "Checkpoint Diffusion Model.gguf",
             &gguf_desc(
@@ -1948,10 +1949,13 @@ mod tests {
                 &["layers.0.proj.qkv.weight", "shared_block_modulation.weight"],
             ),
         );
-        assert_eq!(detect(f.path()), KREA2, "描述寫 Krea 2 就要認成 Krea 2");
+        assert_eq!(detect(f.path()), MOSS, "MOSS 的 GGUF 要認成 MOSS（張量命名就是 MOSS 的樣子）");
         assert_eq!(title_at(f.path()).as_deref(), Some("Realism By Stable Yogi Moss V2.5 Extended Q4_0 C97"));
-        // 沒有那段描述的 qwen_image GGUF 還是 other（不能把一般 Qwen-Image 誤認成 Krea 2）
-        assert_eq!(detect(Tmp::new("plain.gguf", &gguf_desc("Qwen Image", "plain qwen image", &["some.tensor"])).path()), OTHER);
+        // 一般 qwen_image GGUF（沒有 MOSS 的張量特徵）還是 other
+        assert_eq!(
+            detect(Tmp::new("plain.gguf", &gguf_desc("Qwen Image", "plain qwen image", &["some.tensor"])).path()),
+            OTHER
+        );
     }
 
     #[test]
