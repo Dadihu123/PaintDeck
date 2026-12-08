@@ -784,7 +784,7 @@ mod tests {
         let files: HashSet<String> = ["civitai:7:2:x.safetensors".to_string()].into_iter().collect();
         let mut items = vec![json!({"id": 7, "source": "civitai", "versions": [{"id": 1, "files": [{"name": "Cute.safetensors", "primary": true}]}, {"id": 2, "files": [{"name": "x.safetensors", "primary": true}]}]})];
         mark_installed(&mut items, &keys, &files);
-        assert_eq!((items[0]["installed"].as_bool(), items[0]["versions"][1]["installed"].as_bool()), (Some(true), Some(false)));
+        assert_eq!((items[0]["installed"].as_bool(), items[0]["versions"][0]["installed"].as_bool(), items[0]["versions"][1]["installed"].as_bool()), (Some(true), Some(false), Some(true)), "版本 2 有索引→已安裝、版本 1 沒有→未安裝");
         // 檔名完全不一樣，但版本索引命中：還是要標成已安裝（上游改名）
         let mut items2 = vec![json!({"id": 7, "source": "civitai", "versions": [{"id": 2, "files": [{"name": "renamed.safetensors", "primary": true}]}]})];
         mark_installed(&mut items2, &keys, &HashSet::new());
