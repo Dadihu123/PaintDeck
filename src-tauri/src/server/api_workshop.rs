@@ -494,7 +494,9 @@ pub async fn layers(State(app): State<Shared>, Body(body): Body) -> ApiResult {
         "4": {"class_type": "LoadImage", "inputs": {"image": image}},
         "5": {"class_type": "ImageScale", "inputs": {"image": ["4", 0], "upscale_method": "lanczos", "width": w, "height": h, "crop": "disabled"}},
         "6": {"class_type": "ModelSamplingFlux", "inputs": {"model": ["1", 0], "max_shift": 1.15, "base_shift": 0.5, "width": w, "height": h}},
-        "7": {"class_type": "TextEncodeMingImageEdit", "inputs": {"clip": ["2", 0], "prompt": prompt, "images": ["5", 0]}},
+        // images 是 Autogrow（key 一定要叫 image_1…），vae 給它才會把參考圖接進 latent 序列
+        "7": {"class_type": "TextEncodeMingImageEdit", "inputs": {"clip": ["2", 0], "prompt": prompt,
+            "images": {"image_1": ["5", 0]}, "vae": ["3", 0]}},
         "8": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["7", 0]}},
         "9": {"class_type": "EmptyQwenImageLayeredLatentImage", "inputs": {"width": w, "height": h, "layers": layers_n, "batch_size": 1}},
         "10": {"class_type": "KSampler", "inputs": {"model": ["6", 0], "positive": ["7", 0], "negative": ["8", 0], "latent_image": ["9", 0],
