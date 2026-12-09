@@ -644,7 +644,9 @@ async fn h3_video_engine_setting() {
 /// 所以不要在測試裡當成失敗（upstream 的 CI 也一直紅在這裡）。
 fn retry_busy<T>(mut f: impl FnMut() -> rusqlite::Result<T>) -> T {
     let mut last = String::new();
-    for _ in 0..60 {
+    // 60 次×100ms＝6 秒在 CI 上還是不夠：合併上游後多了本機模型／下載清單的背景寫入，
+    // Windows runner 偶發鎖個十幾秒（2026-12-09 三個資產測試同時紅、重跑就過）。放寬到 30 秒。
+    for _ in 0..300 {
         match f() {
             Ok(v) => return v,
             Err(e) => {
@@ -655,7 +657,7 @@ fn retry_busy<T>(mut f: impl FnMut() -> rusqlite::Result<T>) -> T {
             }
         }
     }
-    panic!("資料庫一直忙碌（重試 6 秒）：{last}")
+    panic!("資料庫一直忙碌（重試 30 秒）：{last}")
 }
 
 fn route_root(name: &str) -> PathBuf {
