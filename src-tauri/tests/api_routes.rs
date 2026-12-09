@@ -1299,9 +1299,9 @@ async fn workshop_matte_status_and_missing_model() {
     let base = station("workshop_matte").await;
     let (code, v) = get_json(&base, "/api/workshop/matte/status").await;
     assert_eq!(code, 200);
-    assert_eq!(v["installed"], json!(false), "CI 不會下載 141MB 的權重");
+    assert_eq!(v["installed"], json!(false), "CI 不會下載 456MB 的權重");
     assert_eq!(v["needs_comfy"], json!(false), "這條是繪匣自己跑 onnxruntime");
-    assert_eq!(v["size"], json!(148_289_385u64));
+    assert_eq!(v["size"], json!(477_779_410u64));
 
     // 模型沒裝時要回看得懂的 400（而不是 500 或默默失敗）
     let (code, v) = post(&base, "/api/workshop/matte", json!({"gallery_id": 1})).await;

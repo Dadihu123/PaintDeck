@@ -589,7 +589,7 @@ fn image_size(app: &Shared, name: &str) -> Option<(u32, u32)> {
 pub async fn matte(State(app): State<Shared>, Body(body): Body) -> ApiResult {
     let data = app.paths.data.clone();
     if !crate::matte::installed(&data) {
-        return Err(bad("BEN3 模型還沒下載：按「安裝模型」或到設定頁下載（141MB）"));
+        return Err(bad("BEN3 模型還沒下載：按「安裝模型」或到設定頁下載（fp32 456MB）"));
     }
     let src = read_source(&app, &body)?;
     let model = crate::matte::path(&data);
@@ -601,7 +601,7 @@ pub async fn matte(State(app): State<Shared>, Body(body): Body) -> ApiResult {
     let dst: PathBuf = app.paths.output.join("AnimaWeb").join(&fname);
     let fname2 = fname.clone();
     let dst2 = dst.clone();
-    // 推理在阻塞執行緒裡跑（512×512 CPU 大約 1～3 秒，不要卡住伺服器）
+    // 推理在阻塞執行緒裡跑（1024×1024 CPU 大約 3～8 秒，不要卡住伺服器）
     let (w, h) = blocking(move || -> Result<(u32, u32), String> {
         let rgba = crate::matte::cutout(&src, &model)?;
         let (w, h) = rgba.dimensions();

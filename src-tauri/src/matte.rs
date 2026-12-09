@@ -76,7 +76,7 @@ pub fn cutout(png: &[u8], model: &Path) -> Result<RgbaImage, String> {
     let img = image::load_from_memory(png).map_err(|e| format!("讀不到這張圖（只收 PNG／JPEG／WebP）：{e}"))?;
     let (w, h) = (img.width().max(1), img.height().max(1));
 
-    // 前處理：整張縮到 512×512（跟官方一樣不保持長寬比）、RGB、0～1，排成 NCHW
+    // 前處理：整張縮到 SIDE×SIDE（跟官方一樣不保持長寬比）、RGB、0～1，排成 NCHW
     let small = img.resize_exact(SIDE, SIDE, FilterType::Lanczos3).to_rgb8();
     let n = (SIDE * SIDE) as usize;
     let mut data = vec![0f32; 3 * n];
@@ -127,7 +127,7 @@ mod tests {
         assert!(!installed(data), "沒有檔案時要說沒裝");
     }
 
-    /// 真的跑一次推理（需要模型檔；沒有就跳過，CI 不上 141MB 的權重）
+    /// 真的跑一次推理（需要模型檔；沒有就跳過，CI 不上 456MB 的權重）
     #[test]
     fn cutout_on_synthetic_image() {
         let data = std::env::var_os("ANIMA_MATTE_DIR").map(PathBuf::from);
