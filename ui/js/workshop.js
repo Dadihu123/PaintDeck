@@ -33,8 +33,8 @@ const TOOLS = [
     desc: "快速描边（VTracer，純前端）：线稿、Logo、像素图最适合；照片请用之后接的 AI 重画那條。",
   },
   {
-    id: "layer", name: "图層拆分", ready: false,
-    desc: "Ming-Image-0.2-Design-Layer：把一张图拆成可編輯的 RGBA 图層（Live2D／PS 直接用）。",
+    id: "layer", name: "图層拆分", ready: true,
+    desc: "Ming-Image-0.2-Design-Layer：把一张图拆成多个可編輯的 RGBA 图層（Live2D／Photoshop 直接用），每層都會存進圖庫。",
   },
 ];
 
@@ -214,6 +214,15 @@ export function init() {
   $("#wsSvgInstallNode").onclick = () => installSvg("node");
   $("#wsSvgInstallModel").onclick = () => installSvg("model");
   $("#wsSvgAiRun").onclick = runSvgAi;
+  // 圖層拆分（Ming-Image-0.2-Design-Layer）
+  $("#wsLayerGallery").onclick = () => pickFromGallery((rec) => setLayerSource(`/img/${rec.id}`, rec.filename));
+  $("#wsLayerFile").onclick = async () => {
+    const f = await pickFile("image/png,image/jpeg,image/webp");
+    if (!f) return;
+    setLayerSource(URL.createObjectURL(f), f.name);
+  };
+  $("#wsLayerInstall").onclick = installLayers;
+  $("#wsLayerRun").onclick = runLayers;
   for (const [zone, tag] of [[$("#wsMattePanel"), "panel"]]) {
     zone.addEventListener("dragover", (e) => { e.preventDefault(); zone.classList.add("over"); });
     zone.addEventListener("dragleave", () => zone.classList.remove("over"));
@@ -235,6 +244,7 @@ export function show() {
   paintStage();
   if (cur === "matte") refreshMatteStatus();
   if (cur === "svg") { syncSvgPresetHint(); paintSvgMode(); refreshSvgStatus(); }
+  if (cur === "layer") refreshLayerStatus();
   if (!loaded) {
     loaded = true;
     $("#wsFrame").src = FRAME_SRC;
@@ -283,6 +293,7 @@ function paintStage() {
   $("#wsHint").hidden = !normal;
   $("#wsMattePanel").hidden = cur !== "matte";
   $("#wsSvgPanel").hidden = cur !== "svg";
+  $("#wsLayerPanel").hidden = cur !== "layer";
   if (!normal) $("#wsHint").textContent = "";
 }
 
@@ -519,6 +530,104 @@ function setSvgSource(url, label) {
     el("div", { class: "muted sm ws-cap" }, label || ""));
   $("#wsSvgOut").replaceChildren(el("span", { class: "muted sm" }, "按「转 SVG」开始"));
   $("#wsSvgMsg").textContent = "";
+}
+
+// ---------------------------------------------------------------- 圖層拆分（Ming-Image-0.2-Design-Layer）
+// 後端：/api/workshop/layers*（純正 ComfyUI 節點，權重 17GB：DiT 6.8G＋文字編碼器 10G＋VAE 254M）
+let layerUrl = "", layerName = "", layerBusy = false;
+
+function setLayerSource(url, label) {
+  layerUrl = url;
+  layerName = label || "";
+  $("#wsLayerIn").replaceChildren(el("img", { src: url, alt: "", loading: "lazy" }),
+    el("div", { class: "muted sm ws-cap" }, label || ""));
+  $("#wsLayerOut").replaceChildren(el("span", { class: "muted sm" }, "按「拆圖層」開始：會依序跑出每一層，全部存進圖庫"));
+  $("#wsLayerMsg").textContent = "";
+}
+
+async function refreshLayerStatus() {
+  const box = $("#wsLayerState");
+  let st;
+  try {
+    st = await api("/api/workshop/layers/status");
+  } catch (e) {
+    box.textContent = `讀不到狀態：${e.message}`;
+    return;
+  }
+  const missing = (st.files || []).filter((f) => !f.installed);
+  const bits = [st.ready ? "權重已就緒" : `還缺 ${missing.length} 個檔（${missing.map((f) => f.kind).join("、")}）`];
+  bits.push(st.comfy ? "ComfyUI 連線中" : "ComfyUI 沒連線");
+  if (st.comfy_version) bits.push(`ComfyUI ${st.comfy_version}`);
+  box.textContent = bits.join("・");
+  $("#wsLayerInstall").hidden = !!st.ready;
+  $("#wsLayerRun").disabled = !(st.ready && st.comfy);
+}
+
+async function installLayers() {
+  const btn = $("#wsLayerInstall");
+  btn.disabled = true;
+  $("#wsLayerMsg").textContent = "開始下載權重（約 17GB，可續傳；完成前不要關掉）…";
+  try {
+    await api("/api/workshop/layers/install", { json: {}, timeout: 0 });
+    toast("圖層拆分權重下載完成", "ok");
+    await refreshLayerStatus();
+  } catch (e) {
+    $("#wsLayerMsg").textContent = `下載失敗：${e.message}`;
+    toast(`下載失敗：${e.message}`, "err");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/** 跟 AI 重畫一樣：把圖送進 ComfyUI 的 input，LoadImage 才讀得到 */
+async function layerImageToInput() {
+  const r = await fetch(layerUrl);
+  if (!r.ok) throw new Error(`讀不到要拆的圖（HTTP ${r.status}）`);
+  const blob = await r.blob();
+  const name = (layerName || layerUrl.split("/").pop() || "image").replace(/[?#].*$/, "");
+  const file = new File([blob], /\.(png|jpe?g|webp)$/i.test(name) ? name : "layer_in.png", { type: blob.type || "image/png" });
+  const up = await uploadFile(file);
+  return up.name;
+}
+
+async function runLayers() {
+  if (!layerUrl) return toast("先選一張圖", "err");
+  if (layerBusy) return;
+  layerBusy = true;
+  $("#wsLayerRun").disabled = true;
+  $("#wsLayerOut").replaceChildren(el("span", { class: "muted sm" }, "處理中…"));
+  try {
+    $("#wsLayerMsg").textContent = "上傳圖片…";
+    const image = await layerImageToInput();
+    $("#wsLayerMsg").textContent = "拆分中…（第一次要載入 17GB 權重，可能幾分鐘；之後一張約 1～3 分鐘）";
+    const t0 = performance.now();
+    const body = {
+      image,
+      layers: Number($("#wsLayerN").value) || 6,
+      scale: Number($("#wsLayerScale").value) || 768,
+    };
+    const prompt = $("#wsLayerPrompt").value.trim();
+    if (prompt) body.prompt = prompt;
+    const r = await api("/api/workshop/layers", { json: body, timeout: 0 });
+    const secs = Math.round((performance.now() - t0) / 1000);
+    const cards = (r.layers || []).map((x) => {
+      const url = `/img/${x.image.id}`;
+      return el("a", { class: "ws-layer", href: url, target: "_blank", rel: "noopener", title: `第 ${x.layer} 層（點開看原始 PNG）` },
+        el("img", { src: `/thumb/${x.image.id}`, alt: `第 ${x.layer} 層`, loading: "lazy" }),
+        el("span", { class: "muted sm" }, `第 ${x.layer} 層`));
+    });
+    $("#wsLayerOut").replaceChildren(...(cards.length ? cards : [el("span", { class: "muted sm" }, "沒有輸出")]));
+    $("#wsLayerMsg").textContent = `完成：${r.count} 層・${r.width}×${r.height}・${secs} 秒・全部已存進圖庫`;
+    toast(`拆好了：${r.count} 層`, "ok");
+    app.refreshState?.();
+    import("./gallery.js").then((g) => g.invalidate?.()).catch(() => {});
+  } catch (e) {
+    $("#wsLayerMsg").textContent = `失敗：${e.message}`;
+    toast(`拆分失敗：${e.message}`, "err");
+  } finally {
+    layerBusy = false;
+    $("#wsLayerRun").disabled = false;
+  }
 }
 
 // ---------------------------------------------------------------- AI 重画（ComfyUI ＋ UnlimitedSVG）

@@ -878,6 +878,34 @@
         <div class="muted sm" id="wsSvgMsg"></div>
       </div>
 
+      <!-- 圖層拆分（Ming-Image-0.2-Design-Layer）：純正 ComfyUI 節點，輸出多張 RGBA 圖層 -->
+      <div class="ws-stage ws-matte" id="wsLayerPanel" hidden>
+        <div class="ws-matte-row">
+          <b>圖層拆分</b>
+          <span class="muted sm" id="wsLayerState">讀取狀態…</span>
+          <span class="grow"></span>
+          <label class="sm" for="wsLayerN">層數</label>
+          <input id="wsLayerN" type="number" min="2" max="12" step="1" value="6" style="width:62px" title="要拆成幾層（模型上限 12，6 層最穩）">
+          <label class="sm" for="wsLayerScale">長邊</label>
+          <select id="wsLayerScale" title="送進模型的長邊像素：越大越細也越慢（原生 464～672 最穩）">
+            <option value="640">640</option>
+            <option value="768" selected>768</option>
+            <option value="960">960</option>
+            <option value="1152">1152</option>
+          </select>
+          <button class="akey sm" id="wsLayerInstall" type="button" data-ic="down" title="下載三個權重（DiT 6.8GB＋文字編碼器 10GB＋VAE 254MB，可續傳）">下載權重</button>
+          <button class="akey sm" id="wsLayerGallery" type="button" data-ic="slides" title="從圖庫挑一張">從圖庫選</button>
+          <button class="akey sm" id="wsLayerFile" type="button" data-ic="folder" title="從電腦選一張圖">選檔案</button>
+          <button class="akey go" id="wsLayerRun" type="button" data-ic="sparkle" title="開始拆分（吃 ComfyUI 佇列，第一次載入權重要幾分鐘）">拆圖層</button>
+        </div>
+        <div class="ws-matte-body">
+          <div class="ws-matte-in" id="wsLayerIn"><span class="muted sm">還沒選圖：按上面的「從圖庫選」或「選檔案」，也可以把圖拖進來</span></div>
+          <div class="ws-matte-out" id="wsLayerOut"><span class="muted sm">拆出來的圖層（透明 PNG）會排在這裡，同時全部存進圖庫</span></div>
+        </div>
+        <textarea id="wsLayerPrompt" class="ws-prompt" rows="3" placeholder="（選填）逐層描述：模型照這段文字決定要拆哪些元素。留空就用通用版「把這張圖拆成 N 層，由前景到背景」"></textarea>
+        <div class="muted sm" id="wsLayerMsg"></div>
+      </div>
+
       <div class="muted sm ws-hint" id="wsHint">先按「從圖庫選」或拖一張圖進來，右邊就會出現光照預覽；調好光源按工具的「Generate Normal」，再按上面的「取回法線圖」。</div>
     </div>
   </section>

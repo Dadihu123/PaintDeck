@@ -376,6 +376,201 @@ pub async fn svg(State(app): State<Shared>, Body(body): Body) -> ApiResult {
     ok(json!({"ok": true, "svg": text, "file": name, "saved": saved_out.to_string_lossy(), "preview": preview, "job": pid}))
 }
 
+// ---------------------------------------------------------------- 圖層拆分（Ming-Image-0.2-Design-Layer）
+// 純正 ComfyUI 節點就能跑（TextEncodeMingImageEdit / EmptyQwenImageLayeredLatentImage / LatentCutToBatch），
+// 不需要自訂節點包。權重來自 StudioYebisu 的 FineQuant 轉檔（DiT int8_bf16mix、TE w4a8_mix 較省）。
+const LAYER_DIT: &str = "ming_image_0.2_design_layer_yebisu_int8_bf16mix.safetensors";
+const LAYER_TE: &str = "ming_image_0.2_ling_mini_2.0_layer_yebisu_w4a8_mix.safetensors";
+const LAYER_VAE: &str = "ming_image_vae_bf16.safetensors";
+const LAYER_REPO: &str = "https://huggingface.co/StudioYebisu-ship-it/Ming-Image-0.2-Design-Layer-FineQuant-ComfyUI/resolve/main";
+
+fn layer_files(app: &Shared) -> [(PathBuf, &'static str, u64, String); 3] {
+    let models = app.paths.comfy_root.join("models");
+    [
+        (models.join("diffusion_models").join(LAYER_DIT), "diffusion_models", 6_773_543_702, format!("{LAYER_REPO}/diffusion_models/{LAYER_DIT}")),
+        (models.join("text_encoders").join(LAYER_TE), "text_encoders", 10_123_422_451, format!("{LAYER_REPO}/text_encoders/{LAYER_TE}")),
+        (models.join("vae").join(LAYER_VAE), "vae", 253_816_616, format!("{LAYER_REPO}/vae/{LAYER_VAE}")),
+    ]
+}
+
+/// GET /api/workshop/layers/status：三個權重檔在不在（ComfyUI 節點是內建的，只確認線上）
+pub async fn layers_status(State(app): State<Shared>) -> ApiResult {
+    let files: Vec<Value> = layer_files(&app)
+        .iter()
+        .map(|(p, kind, size, _)| json!({"kind": kind, "file": p.file_name().map(|f| f.to_string_lossy().to_string()), "size": size, "installed": p.is_file()}))
+        .collect();
+    let ready = files.iter().all(|f| f["installed"] == true);
+    ok(json!({"ready": ready, "files": files, "comfy": app.comfy.live().online, "comfy_version": app.comfy.live().version}))
+}
+
+/// POST /api/workshop/layers/install：逐一下載缺的權重（17GB，會照順序、可重複呼叫續傳）
+pub async fn layers_install(State(app): State<Shared>, Body(_body): Body) -> ApiResult {
+    static INSTALLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _g = INSTALLING.lock().await;
+    let client = reqwest::Client::builder()
+        .proxy(crate::net::proxy())
+        .user_agent("Mozilla/5.0 (anima-app workshop)")
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .read_timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|e| internal(e.to_string()))?;
+    let mut done_files = vec![];
+    for (path, _kind, size, url) in layer_files(&app) {
+        if path.is_file() {
+            done_files.push(json!({"file": path.file_name().map(|f| f.to_string_lossy().to_string()), "fresh": false}));
+            continue;
+        }
+        if let Some(dir) = path.parent() {
+            blocking({
+                let dir = dir.to_path_buf();
+                move || std::fs::create_dir_all(&dir).map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| bad(format!("建立資料夾失敗：{e}")))?;
+        }
+        let name = path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+        let hub = app.hub.clone();
+        let job = crate::dl::Job { size: Some(size), ..crate::dl::Job::new(&client, &url) };
+        crate::dl::fetch(&job, crate::dl::Dest::Path(path.clone()), &mut |done, total| {
+            hub.send(json!({"type": "workshop", "kind": "layer_download", "file": name, "done": done, "total": total}));
+        })
+        .await
+        .map_err(|e| bad(format!("下載 {name} 失敗：{e}")))?;
+        done_files.push(json!({"file": name, "fresh": true}));
+    }
+    ok(json!({"ok": true, "files": done_files}))
+}
+
+/// POST /api/workshop/layers：一張圖拆成多個透明圖層（每層一張 RGBA PNG，全部收進圖庫）
+pub async fn layers(State(app): State<Shared>, Body(body): Body) -> ApiResult {
+    if !app.comfy.live().online {
+        return Err(bad("ComfyUI 沒有連線：圖層拆分要靠它跑"));
+    }
+    let missing: Vec<String> = layer_files(&app)
+        .iter()
+        .filter(|(p, _, _, _)| !p.is_file())
+        .map(|(p, _, _, _)| p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default())
+        .collect();
+    if !missing.is_empty() {
+        return Err(bad(format!("還缺權重：{}（按「下載權重」，約 17GB）", missing.join("、"))));
+    }
+    let image = body.get("image").and_then(Value::as_str).ok_or_else(|| bad("缺少 image（先挑一張圖）"))?;
+    if image.is_empty() || image.contains(['/', '\\', ':']) {
+        return Err(bad("image 只收 input 資料夾裡的檔名"));
+    }
+    let num = |k: &str, d: i64, lo: i64, hi: i64| body.get(k).and_then(Value::as_i64).unwrap_or(d).clamp(lo, hi);
+    let fnum = |k: &str, d: f64, lo: f64, hi: f64| body.get(k).and_then(Value::as_f64).unwrap_or(d).clamp(lo, hi);
+    let layers_n = num("layers", 6, 2, 12);
+    // 長邊縮到 scale（預設 768）：這個模型的原生解析度是 464～672，太大只會變慢
+    let scale = num("scale", 768, 256, 1536);
+    let steps = num("steps", 12, 1, 60);
+    let cfg = fnum("cfg", 2.0, 0.0, 20.0);
+    let seed = num("seed", 42, 0, i64::MAX);
+    let (w, h) = {
+        // 依原圖比例算出 16 的倍數
+        let (iw, ih) = image_size(&app, image).unwrap_or((1024, 1024));
+        let k = (scale as f64) / (iw.max(ih) as f64);
+        let w = ((iw as f64 * k).round() as i64).clamp(256, 1536);
+        let h = ((ih as f64 * k).round() as i64).clamp(256, 1536);
+        ((w / 16) * 16, (h / 16) * 16)
+    };
+    let prompt = body
+        .get("prompt")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or_else(|| default_layer_prompt(layers_n));
+    let nodes = json!({
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": LAYER_DIT, "weight_dtype": "default"}},
+        "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": LAYER_TE, "type": "lumina2"}},
+        "3": {"class_type": "VAELoader", "inputs": {"vae_name": LAYER_VAE}},
+        "4": {"class_type": "LoadImage", "inputs": {"image": image}},
+        "5": {"class_type": "ImageScale", "inputs": {"image": ["4", 0], "upscale_method": "lanczos", "width": w, "height": h, "crop": "disabled"}},
+        "6": {"class_type": "ModelSamplingFlux", "inputs": {"model": ["1", 0], "max_shift": 1.15, "base_shift": 0.5, "width": w, "height": h}},
+        "7": {"class_type": "TextEncodeMingImageEdit", "inputs": {"clip": ["2", 0], "prompt": prompt, "images": ["5", 0]}},
+        "8": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["7", 0]}},
+        "9": {"class_type": "EmptyQwenImageLayeredLatentImage", "inputs": {"width": w, "height": h, "layers": layers_n, "batch_size": 1}},
+        "10": {"class_type": "KSampler", "inputs": {"model": ["6", 0], "positive": ["7", 0], "negative": ["8", 0], "latent_image": ["9", 0],
+            "seed": seed, "steps": steps, "cfg": cfg, "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0}},
+        "11": {"class_type": "LatentCutToBatch", "inputs": {"samples": ["10", 0], "dim": "t", "slice_size": 1}},
+        "12": {"class_type": "VAEDecode", "inputs": {"samples": ["11", 0], "vae": ["3", 0]}},
+        "13": {"class_type": "SaveImage", "inputs": {"images": ["12", 0], "filename_prefix": "AnimaWeb/layer"}}
+    });
+    let pid = app.comfy.submit(&nodes, &json!({})).await.map_err(|e| bad(e.0))?;
+    let mut files: Vec<(String, String)> = vec![];
+    for _ in 0..1200 {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        let Ok(hh) = app.comfy.get(&format!("/history/{pid}")).await else { continue };
+        let Some(entry) = hh.get(&pid) else { continue };
+        if let Some(err) = entry.pointer("/status/messages").and_then(Value::as_array).and_then(|m| {
+            m.iter().find(|x| x.get(0).and_then(Value::as_str) == Some("execution_error"))
+        }) {
+            return Err(bad(format!("ComfyUI 執行失敗：{}", err.get(1).cloned().unwrap_or(Value::Null))));
+        }
+        for (_, o) in entry.get("outputs").and_then(Value::as_object).into_iter().flatten() {
+            for (_, list) in o.as_object().into_iter().flatten() {
+                for f in list.as_array().into_iter().flatten() {
+                    let Some(name) = f.get("filename").and_then(Value::as_str) else { continue };
+                    if !name.to_lowercase().ends_with(".png") {
+                        continue;
+                    }
+                    let sub = f.get("subfolder").and_then(Value::as_str).unwrap_or("").to_string();
+                    if !files.iter().any(|(n, s)| n == name && *s == sub) {
+                        files.push((name.to_string(), sub));
+                    }
+                }
+            }
+        }
+        if !files.is_empty() {
+            break;
+        }
+    }
+    if files.is_empty() {
+        return Err(bad("等不到成品：ComfyUI 跑了但沒有輸出圖片（看看 ComfyUI 視窗最後幾行）"));
+    }
+    // 每一層都存成獨立檔案並收進圖庫
+    let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
+    let mut out = vec![];
+    for (i, (name, sub)) in files.iter().enumerate() {
+        let Ok(bytes) = app.comfy.view(name, sub, "output").await else { continue };
+        let fname = format!("ws_layer_{stamp}_{:02}_{:04x}_00001_.png", i + 1, random_seed() & 0xffff);
+        let dst = app.paths.output.join("AnimaWeb").join(&fname);
+        let fname2 = fname.clone();
+        let wrote = blocking(move || -> Result<(), String> {
+            if let Some(p) = dst.parent() {
+                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&dst, &bytes).map_err(|e| e.to_string())
+        })
+        .await;
+        if wrote.is_err() {
+            continue;
+        }
+        let info = json!({"mode": "layer", "prompt": prompt, "negative": "", "seed": seed, "width": w, "height": h});
+        let params = json!({"mode": "layer", "model": "Ming-Image-0.2-Design-Layer", "prompt": prompt, "negative": "",
+            "seed": seed, "width": w, "height": h, "layer": i + 1, "layers": files.len()});
+        if let Ok(iid) = app.db.add_image(&fname2, "AnimaWeb", "output", &info, &params, None) {
+            let img = app.db.image(iid)?.map(Value::Object).unwrap_or(Value::Null);
+            app.hub.send(json!({"type": "image", "job": Value::Null, "image": img}));
+            out.push(json!({"layer": i + 1, "image": img}));
+        }
+    }
+    ok(json!({"ok": true, "layers": out, "count": out.len(), "job": pid, "prompt": prompt, "width": w, "height": h}))
+}
+
+/// 沒有給提示詞時的預設：模型要的是「逐層描述」，這裡給一個泛用版（使用者可以自己改）
+fn default_layer_prompt(n: i64) -> String {
+    format!(
+        "Decompose this image into {n} layers with the following specifications:\n\nNumber of layers: {n}\nThe layers are ordered from the front-most element to the background; each layer is a separate RGBA element with transparent surroundings."
+    )
+}
+
+/// 從 ComfyUI 的 input 資料夾讀圖片尺寸（拆圖層前要按比例縮）
+fn image_size(app: &Shared, name: &str) -> Option<(u32, u32)> {
+    let p = app.paths.comfy_root.join("input").join(name);
+    image::image_dimensions(&p).ok()
+}
+
 /// 摳圖本體：回傳新圖庫紀錄（前端拿到 id 就能顯示 /img/<id>）
 pub async fn matte(State(app): State<Shared>, Body(body): Body) -> ApiResult {
     let data = app.paths.data.clone();

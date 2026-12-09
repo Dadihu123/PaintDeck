@@ -183,9 +183,8 @@ export function hideHoverPreview() { tip?.remove(); tip = null; }
  */
 export function hoverPreview(target, l) {
   const hide = hideHoverPreview;
-  target.title = l ? `點一下看「${title(l)}」的大圖` : "";
+  target.title = l ? title(l) : "";
   target.addEventListener("mouseleave", hide);
-  target.addEventListener("click", () => { hide(); if (l) openImgView(l); });
   target.addEventListener("mouseenter", () => {
     const url = l && previewUrl(l);
     hide();
@@ -194,6 +193,16 @@ export function hoverPreview(target, l) {
     const box = el("div", { class: "lora-tip big" }, img);
     document.body.append((tip = box));
     img.onerror = () => box.remove();
+    // LoRA 的封面只有 450～640px：跟 peekFor（模型頁）一樣把太小的圖放大到下限，兩邊看起來一致
+    const bump = () => {
+      const w = img.naturalWidth || 0, h = img.naturalHeight || 0;
+      if (!w || !h) return;
+      const targetW = Math.min(1000, Math.round(innerWidth * 0.8));
+      if (w >= targetW) return;
+      const k = Math.min(targetW / w, (innerHeight * 0.82) / h);
+      if (k > 1) img.style.width = `${Math.round(w * k)}px`;
+    };
+    if (img.complete) bump(); else img.addEventListener("load", bump, { once: true });
     // 放在滑鼠右側（放不下就翻左邊），垂直置中；用實際量到的大小算，圖還沒載好就先給個估計值
     const put = () => {
       const w = box.offsetWidth || Math.min(1100, innerWidth * 0.84);
@@ -334,7 +343,7 @@ function row(l) {
   const t = el("div", { class: "t" }, titleSpan(l), modelLabel(l) ? el("span", { class: "badge fam" }, modelLabel(l)) : null,
     el("span", { class: "badge" + (!l.category ? " auto" : ""), title: l.category ? "手動分類" : "自動分類" }, categoryLabel(categoryOf(l))));
   return el("div", { class: "card lrow" },
-    cardPh(l, { peek: false }),
+    cardPh(l),
     el("div", { class: "bd" },
       t,
       tipLine(el("div", { class: "st" }, l.name), l.name),

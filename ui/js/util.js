@@ -169,7 +169,22 @@ function tipShow(owner) {
   const box = tipLayer();
   const img = typeof v === "object" ? v.img || "" : "";
   box.classList.toggle("as-img", !!img);
-  box.replaceChildren(img ? el("img", { src: img, alt: "", class: v.blur ? "blur" : "" }) : document.createTextNode(typeof v === "string" ? v : v.text || ""));
+  // 懸浮大圖（2026-12-09）：LoRA 的預覽圖只有 450～640px，光靠 max-width 不會變大，
+  // 看起來就比模型頁（原圖 1000+px）小一截。這裡把「太小的圖」放大到一個下限，
+  // 讓兩個頁面的懸浮效果一致；太大的圖照原本的 max-width/max-height 縮。
+  const node = img ? el("img", { src: img, alt: "", class: v.blur ? "blur" : "" }) : null;
+  if (node) {
+    const bump = () => {
+      const w = node.naturalWidth || 0, h = node.naturalHeight || 0;
+      if (!w || !h) return;
+      const targetW = Math.min(1000, Math.round(innerWidth * 0.8));
+      if (w >= targetW) return;                       // 本來就夠大，交給 CSS 的 max-* 處理
+      const k = Math.min(targetW / w, (innerHeight * 0.82) / h);
+      if (k > 1) node.style.width = `${Math.round(w * k)}px`;
+    };
+    if (node.complete) bump(); else node.addEventListener("load", bump, { once: true });
+  }
+  box.replaceChildren(node || document.createTextNode(typeof v === "string" ? v : v.text || ""));
   box.hidden = false;
   tipOwner = owner;
   const r = owner.getBoundingClientRect(), b = box.getBoundingClientRect(), gap = 8;
