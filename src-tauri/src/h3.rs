@@ -782,7 +782,7 @@ fn finish_graph(g: &mut G, p: &Value, prep: &Prepared, tail: TailInputs) -> Valu
         let enc = g.add("VAEEncodeTiled", json!({"pixels": pre.clone(), "vae": sv_vae.clone(), "tile_size": 512, "overlap": 128, "temporal_size": 4096, "temporal_overlap": 8}));
         let cond = g.add("SeedVR2Conditioning", json!({"model": sv_unet.clone(), "vae_conditioning": enc.clone()}));
         let ks2 = g.add("KSampler", json!({"model": sv_unet, "positive": G::out(&cond, 0), "negative": G::out(&cond, 1),
-                                              "latent_image": enc, "seed": seed, "steps": 1, "cfg": 1.0,
+                                              "latent_image": enc, "seed": prep.seed, "steps": 1, "cfg": 1.0,
                                               "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0}));
         let dec = g.add("VAEDecodeTiled", json!({"samples": ks2, "vae": sv_vae, "tile_size": 512, "overlap": 128, "temporal_size": 4096, "temporal_overlap": 8}));
         g.add("SeedVR2PostProcessing", json!({"images": dec, "original_resized_images": pre, "color_correction_method": "lab"}))
