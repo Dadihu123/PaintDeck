@@ -400,7 +400,14 @@ pub async fn layers_status(State(app): State<Shared>) -> ApiResult {
         .map(|(p, kind, size, _)| json!({"kind": kind, "file": p.file_name().map(|f| f.to_string_lossy().to_string()), "size": size, "installed": p.is_file()}))
         .collect();
     let ready = files.iter().all(|f| f["installed"] == true);
-    ok(json!({"ready": ready, "files": files, "comfy": app.comfy.live().online, "comfy_version": app.comfy.live().version}))
+    let ver = app
+        .comfy
+        .get("/system_stats")
+        .await
+        .ok()
+        .and_then(|v| v.pointer("/system/comfyui_version").and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_default();
+    ok(json!({"ready": ready, "files": files, "comfy": app.comfy.live().online, "comfy_version": ver}))
 }
 
 /// POST /api/workshop/layers/install：逐一下載缺的權重（17GB，會照順序、可重複呼叫續傳）
