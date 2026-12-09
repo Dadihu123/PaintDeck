@@ -297,9 +297,9 @@ export function init() {
 
   // 滑桿數值顯示
   const outs = FADER_OUTS;
-  for (const [i, o] of outs) F(i).addEventListener("input", () => (F(o).textContent = F(i).value));
+  for (const [i, o] of outs) { const a = F(i), b = F(o); if (a && b) a.addEventListener("input", () => (b.textContent = a.value)); }
   // 一開始就把數值顯示出來（以前要拖過才會出現）
-  for (const [i, o] of outs) F(o).textContent = F(i).value;
+  for (const [i, o] of outs) { const a = F(i), b = F(o); if (a && b) b.textContent = a.value; }
 
   // 擴圖：四邊像素、快捷比例、示意圖；生圖玩法的按鈕（play.js）
   for (const id of OP_SIDES) F(id).addEventListener("input", opPreview);
@@ -2546,7 +2546,7 @@ const FORM_IDS = ["mmRatio", "mmMp", "mmTiled", "mmTe", "mmPe", "prompt", "negat
   "hiresOn", "hiresScale", "hiresDenoise", "hiresUpscaler", "steppeOn", "steppeScale", "steppeHff", "amOn", "amChain", "amStrength",
   "ctrlOn", "ctrlType", "ctrlPre", "ctrlStr", "ctrlEnd", "ctrlInvert", "ctrlMossDepth", "ctrlMossColor", "mossTe", "model", "steps", "cfg", "sampler", "scheduler", "turboLora", "seed", "count", "refPixels",
   "stripEngine", "stripTarget", "stripKeep", "stripRefine", "stripDenoise", "stripMerge", "stripExtra", "stripTags", "sheetEngine", "sheetReq",
-  "opTop", "opBottom", "opLeft", "opRight", "opFeather", "autoDetail", "detailDenoise", "batchLines",
+  "opTop", "opBottom", "opLeft", "opRight", "opFeather", "autoDetail", "detailDenoise",
   "ipSide", "ipCtx", "ipColor", "ipShowMask", "qwen21Cache", "qwen21Act",
   "ipSoft", "fdOn", "fdMax", "fdDenoise", "longEdge", "mossEditFmt", "mossEdit"];
 
@@ -2556,16 +2556,23 @@ const pendingSel = {};
 
 function collectForm() {
   const f = { mode: S.mode, samplerSpecified: { ...samplerSpecified }, snapEnabled, snapSettings: { ...snapSettings }, loras: S.loras, init: S.init, ctrl: S.ctrl, refs: refs.get(), sheetRef: S.sheetRef, layout: lay?.get() || [], locked: S.locked };
-  for (const id of FORM_IDS) { const e = F(id); f[id] = e.type === "checkbox" ? e.checked : (id in pendingSel ? pendingSel[id] : e.value); }
+  // 元素不在畫面上就跳過：欄位清單（FORM_IDS）跟 index.html 是兩邊各自維護的，
+  // 上游拿掉某個控制項時這裡就會拿到 null —— 以前會直接 TypeError 讓整個生成頁不能用（2026-12-09 踩到）
+  for (const id of FORM_IDS) {
+    const e = F(id);
+    if (!e) continue;
+    f[id] = e.type === "checkbox" ? e.checked : (id in pendingSel ? pendingSel[id] : e.value);
+  }
   return f;
 }
 
 function applyForm(f) {
   samplerSpecified = f.samplerSpecified || { steps: f.steps != null, cfg: f.cfg != null };
-  const paintOuts = () => { for (const [i, o] of FADER_OUTS) F(o).textContent = F(i).value; };
+  const paintOuts = () => { for (const [i, o] of FADER_OUTS) { const a = F(i), b = F(o); if (a && b) b.textContent = a.value; } };
   for (const id of FORM_IDS) {
     if (!(id in f)) continue;
     const e = F(id);
+    if (!e) continue;
     if (id === "turboLora") speedup.fillTurbo(e, activeModels().turbo_loras, f[id]);
     else if (e.type === "checkbox") e.checked = !!f[id];
     else if (e.tagName === "SELECT" && f[id] !== "" && f[id] != null && ![...e.options].some((o) => o.value === String(f[id]))) pendingSel[id] = f[id];
@@ -2718,7 +2725,7 @@ function applyLibSet(data) {
   const f = { ...data }, warn = [];
   for (const id of FORM_IDS) {
     const e = F(id);
-    if (!(id in f) || e.tagName !== "SELECT" || [...e.options].some((o) => o.value === String(f[id]))) continue;
+    if (!e || !(id in f) || e.tagName !== "SELECT" || [...e.options].some((o) => o.value === String(f[id]))) continue;
     if (id === "model") warn.push(`模型「${f[id]}」不在這台電腦上，模型維持目前的`);
     else if (id === "turboLora" && f[id]) warn.push(`加速 LoRA「${f[id]}」不在這台電腦上，改成不使用`);
     if (id === "turboLora") f[id] = ""; else delete f[id];
