@@ -7,7 +7,7 @@
 //   像素法线：单档 HTML（MIT，Pixel Art Lighter v3.6.1），同源 iframe 直接开，不重寫 ——
 //             像素对齐、通道打包那些細節重寫等於重做一个工具
 //   摳图（BEN3）：繪匣自己的后端跑 onnxruntime（/api/workshop/matte），不佔 ComfyUI 佇列，
-//             ComfyUI 沒开也能用；模型 141MB，第一次按「安装模型」才下载
+//             ComfyUI 沒开也能用；模型 456MB（fp32、1024×1024），第一次按「安装模型」才下载
 //
 // iframe 的橋接方式（都是同源，所以直接拿它的 DOM／window，不用 postMessage）：
 //   进：把图库的图（/img/<id>）做成 File 塞进它的 albedo 档案欄位，再觸發 change（它自己就會读）
@@ -15,7 +15,7 @@
 //       （先关掉 showSaveFilePicker，不然它會走另存新档的系统视窗，我們就拿不到 bytes）
 //
 // 其余三个工具先列出來但标「还沒接」：不要让入口看起來能用、点下去卻是空的。
-import { $, el, api, toast, pickFile, uploadFile } from "./util.js";
+import { $, el, api, toast, pickFile, uploadFile, copyText } from "./util.js";
 import { app } from "./state.js";
 import { pickFromGallery } from "./gallery.js";
 
@@ -26,7 +26,7 @@ const TOOLS = [
   },
   {
     id: "matte", name: "摳图", ready: true,
-    desc: "BEN3 高品质去背（发絲、半透明、复雜边）。在繪匣自己的后端跑，不佔 ComfyUI 佇列；模型 141MB，第一次要下载。",
+    desc: "BEN3 高品质去背（发絲、半透明、复雜边）。在繪匣自己的后端跑，不佔 ComfyUI 佇列；模型 456MB，第一次要下载。",
   },
   {
     id: "svg", name: "向量 SVG", ready: true,
@@ -438,7 +438,7 @@ function paintMatteState(text) {
 
 async function installModel() {
     $("#wsMatteInstall").disabled = true;
-    paintMatteState("开始下载…（141MB，斷线會接著下载）");
+    paintMatteState("开始下载…（456MB，斷线會接著下载）");
     try {
         await api("/api/workshop/matte/install", { json: {}, timeout: 0 });
         await refreshMatteStatus();
@@ -497,19 +497,30 @@ async function runMatte() {
 // ---------------------------------------------------------------- 向量 SVG（VTracer wasm，純前端）
 // 为什么純前端：描边是確定性演算法，不需要 GPU、不吃 ComfyUI 佇列，1 秒內就有結果。
 // 照片類的「重画成向量」要 AI（UnlimitedSVG 工作流），之后再接一條；这里先把线稿／Logo／像素图顧好。
+//
+// 2026-12-10 校準（使用者回報「純色圖示轉出來線條深淺不均，比免費工具差」）：
+//   兇手是 filter_speckle＝4——它把線條邊緣的小碎塊當雜點吃掉，細的地方就被啃出缺口、
+//   看起來一節粗一節細。做了一輪參數對照（512 原圖／2× 上採樣／模糊＋二值化／cutout／polygon）：
+//   filter_speckle 歸零 + path_precision 3~4 + length_threshold 2 的線條最飽滿、圓弧最順；
+//   再把短邊不足 1024 的圖先放大到 1024 描邊，曲線就不必貼著像素格走（落差比 512 明顯）。
 const SVG_PRESETS = {
   // 參数是 vtracer 的 Config（snake_case）：色块数＝color_precision、細節抹除＝filter_speckle
-  lineart: { colormode: "binary", hierarchical: "stacked", mode: "spline", filter_speckle: 4, corner_threshold: 60, length_threshold: 4.0, max_iterations: 10, splice_threshold: 45, path_precision: 2 },
-  logo:    { colormode: "color",  hierarchical: "stacked", mode: "spline", filter_speckle: 8, color_precision: 6, layer_difference: 16, corner_threshold: 60, length_threshold: 4.0, max_iterations: 10, splice_threshold: 45, path_precision: 2 },
+  lineart: { colormode: "binary", hierarchical: "stacked", mode: "spline", filter_speckle: 0, corner_threshold: 60, length_threshold: 2.0, max_iterations: 10, splice_threshold: 60, path_precision: 4 },
+  logo:    { colormode: "color",  hierarchical: "stacked", mode: "spline", filter_speckle: 2, color_precision: 6, layer_difference: 16, corner_threshold: 60, length_threshold: 2.0, max_iterations: 10, splice_threshold: 60, path_precision: 3 },
   pixel:   { colormode: "color",  hierarchical: "stacked", mode: "polygon", filter_speckle: 0, color_precision: 8, layer_difference: 8, corner_threshold: 60, length_threshold: 2.0, max_iterations: 10, splice_threshold: 45, path_precision: 1 },
-  photo:   { colormode: "color",  hierarchical: "cutout",  mode: "spline", filter_speckle: 10, color_precision: 8, layer_difference: 24, corner_threshold: 60, length_threshold: 4.0, max_iterations: 10, splice_threshold: 45, path_precision: 2 },
+  photo:   { colormode: "color",  hierarchical: "cutout",  mode: "spline", filter_speckle: 10, color_precision: 8, layer_difference: 24, corner_threshold: 60, length_threshold: 4.0, max_iterations: 10, splice_threshold: 45, path_precision: 3 },
 };
 const SVG_HINT = {
-  lineart: "黑白两色、线條優先：漫画、线稿、剪影",
+  lineart: "黑白两色、线條優先：漫画、线稿、剪影、純色圖示",
   logo: "色块乾淨、抹掉小雜点：Logo、图示、貼紙",
   pixel: "硬边多边形、不抹細節：像素图、8-bit 素材",
   photo: "色块多、档案會很大：只建議小图或先縮图",
 };
+
+/** 描邊前先把圖放大到至少這個短邊（線稿／圖示才需要；照片放大只是變慢） */
+function svgMinSide(preset) {
+  return preset === "lineart" || preset === "logo" ? 1024 : 0;
+}
 
 let svgImg = null;         // 目前选的图（HTMLImageElement，已载好）
 let svgUrl = "";
@@ -717,12 +728,22 @@ async function runSvgAi() {
     const kb = Math.round(new Blob([r.svg]).size / 1024);
     const paths = (r.svg.match(/<path/g) || []).length;
     const url = URL.createObjectURL(new Blob([r.svg], { type: "image/svg+xml" }));
+    const name = `vector_ai_${Date.now()}.svg`;
     const dl = el("button", { class: "akey sm", type: "button", "data-ic": "floppy", title: "下载 .svg" }, "下载 SVG");
     dl.onclick = () => {
-      const a = el("a", { href: url, download: `vector_ai_${Date.now()}.svg` });
+      const a = el("a", { href: url, download: name });
       document.body.append(a); a.click(); a.remove();
+      toast(`已开始下载 ${name}（如果没看到文件，用旁边的「复制代码」）`, "ok");
     };
-    $("#wsSvgOut").replaceChildren(el("img", { class: "ws-svgprev", src: url, alt: "" }), dl,
+    const cp = el("button", { class: "akey sm", type: "button", "data-ic": "copy", title: "把 SVG 原始码复制到剪贴板" }, "复制代码");
+    cp.onclick = async () => {
+      try {
+        await copyText(r.svg);
+        toast(`已复制 SVG 原始码（${kb} KB）`, "ok");
+      } catch (e) { toast(`复制失败：${e.message}`, "err"); }
+    };
+    $("#wsSvgOut").replaceChildren(el("img", { class: "ws-svgprev", src: url, alt: "" }),
+      el("div", { class: "row gap" }, dl, cp),
       el("div", { class: "muted sm ws-cap" }, `${paths} 條路徑・${kb} KB・${Math.round(ms / 1000)} 秒`));
     $("#wsSvgMsg").textContent = `完成：SVG 存在 ${r.saved}${r.preview?.id ? `；预览图已进图库（id ${r.preview.id}）` : ""}`;
     toast(`AI 重画完成：${paths} 條路徑、${kb} KB`, "ok");
@@ -737,13 +758,20 @@ async function runSvgAi() {
 }
 
 /** 把图画进 canvas 拿 RGBA（vtracer 收 raw RGBA） */
-function imageToRgba(img, maxSide = 1600) {
-  const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
-  const w = Math.max(1, Math.round(img.naturalWidth * scale));
-  const h = Math.max(1, Math.round(img.naturalHeight * scale));
+function imageToRgba(img, maxSide = 1600, minSide = 0) {
+  const w0 = img.naturalWidth || 1, h0 = img.naturalHeight || 1;
+  let scale = Math.min(1, maxSide / Math.max(w0, h0));
+  // 線稿／圖示：短邊不足 minSide 就先放大（最多 2 倍）。512 的圖直接描邊，曲線只能貼著像素格走，
+  // 線條會一節一節；放大後邊緣是連續的灰階過渡，描出來的圓弧和斜線才順（2026-12-10 實測）
+  const short = Math.min(w0, h0);
+  if (minSide && short * scale < minSide) scale = Math.min(2, minSide / short);
+  const w = Math.max(1, Math.round(w0 * scale));
+  const h = Math.max(1, Math.round(h0 * scale));
   const c = document.createElement("canvas");
   c.width = w; c.height = h;
   const ctx = c.getContext("2d", { willReadFrequently: true });
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
   ctx.drawImage(img, 0, 0, w, h);
   return { data: ctx.getImageData(0, 0, w, h).data, w, h };
 }
@@ -772,21 +800,33 @@ async function runSvg() {
       });
     }
     const mod = await loadVtracer();
-    const { data, w, h } = imageToRgba(svgImg);
+    const preset = $("#wsSvgPreset").value;
+    const { data, w, h } = imageToRgba(svgImg, 1600, svgMinSide(preset));
     $("#wsSvgMsg").textContent = `描边中…（${w}×${h}）`;
     const t0 = performance.now();
-    const svg = mod.vectorize_rgba(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), w, h, SVG_PRESETS[$("#wsSvgPreset").value] || SVG_PRESETS.lineart);
+    const svg = mod.vectorize_rgba(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), w, h, SVG_PRESETS[preset] || SVG_PRESETS.lineart);
     const ms = Math.round(performance.now() - t0);
     svgLast = svg;
     const kb = Math.round(new Blob([svg]).size / 1024);
     const paths = (svg.match(/<path/g) || []).length;
     const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+    const name = `vector_${Date.now()}.svg`;
     const dl = el("button", { class: "akey sm", type: "button", "data-ic": "floppy", title: "下载 .svg" }, "下载 SVG");
     dl.onclick = () => {
-      const a = el("a", { href: url, download: `vector_${Date.now()}.svg` });
+      const a = el("a", { href: url, download: name });
       document.body.append(a); a.click(); a.remove();
+      toast(`已开始下载 ${name}（如果没看到文件，用旁边的「复制代码」）`, "ok");
     };
-    $("#wsSvgOut").replaceChildren(el("img", { class: "ws-svgprev", src: url, alt: "" }), dl,
+    // WebView2 有時候會把 blob: 的 <a download> 靜默吃掉（按了完全沒反應），所以留一個一定拿得到的出口
+    const cp = el("button", { class: "akey sm", type: "button", "data-ic": "copy", title: "把 SVG 原始码复制到剪贴板（贴进编辑器存成 .svg）" }, "复制代码");
+    cp.onclick = async () => {
+      try {
+        await copyText(svg);
+        toast(`已复制 SVG 原始码（${kb} KB）`, "ok");
+      } catch (e) { toast(`复制失败：${e.message}`, "err"); }
+    };
+    $("#wsSvgOut").replaceChildren(el("img", { class: "ws-svgprev", src: url, alt: "" }),
+      el("div", { class: "row gap" }, dl, cp),
       el("div", { class: "muted sm ws-cap" }, `${paths} 條路徑・${kb} KB・${ms} ms`));
     $("#wsSvgMsg").textContent = "完成。想更乾淨：換「Logo／图示」；想保留更多色：換「照片」。";
     toast(`转好了：${paths} 條路徑、${kb} KB（${ms} ms）`, "ok");

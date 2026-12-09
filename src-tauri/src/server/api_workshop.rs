@@ -2,7 +2,7 @@
 //!
 //! BEN3 摳圖（繪匣自己跑 onnxruntime）
 //!   GET  /api/workshop/matte/status    模型裝了沒、要下載多大的檔
-//!   POST /api/workshop/matte/install   下載模型（141MB，走 dl.rs 的續傳；進度用 ws 廣播）
+//!   POST /api/workshop/matte/install   下載模型（fp32 456MB，走 dl.rs 的續傳；進度用 ws 廣播）
 //!   POST /api/workshop/matte           {gallery_id | image} → 摳好的透明 PNG（直接進圖庫）
 //!
 //! UnlimitedSVG「AI 重畫」（ComfyUI 工作流：節點包＋3.5GB 模型）
@@ -71,6 +71,11 @@ pub async fn matte_install(State(app): State<Shared>) -> ApiResult {
     .map_err(|e| bad(format!("下載 BEN3 模型失敗：{e}")))?;
     if !crate::matte::installed(&data) {
         return Err(internal(format!("下載完成了，但找不到模型檔：{}", got.display())));
+    }
+    // 換版殘留：舊的 512 int8 模型（148MB）已經不用了，新的裝好就一起收掉
+    let old = crate::matte::dir(&data).join("ben3-512-int8-g16-fp16.onnx");
+    if old.is_file() && old != dest {
+        let _ = blocking(move || std::fs::remove_file(&old).map_err(|e| e.to_string())).await;
     }
     ok(json!({"installed": true, "fresh": true, "path": got.to_string_lossy()}))
 }

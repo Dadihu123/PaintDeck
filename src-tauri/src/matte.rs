@@ -1,18 +1,22 @@
 //! BEN3 摳圖（2026-12-07，工坊第一個後端工具）
 //!
-//! 模型：square-zero-labs/BEN3 的 ONNX int8 版（141MB），DINOv3 ViT-B/16 + DPT，進來 512×512、
-//! 出去一張 alpha。官方 repo（PramaLLC/BEN3）是 443MB 的 .pth＋torch，這裡刻意走 ONNX：
-//! 繪匣本來就靠 onnxruntime.dll 跑反推（tagger.rs），同一支執行環境就能用，不必再帶一個 Python 環境。
+//! 模型：mohvfx/ben3-onnx 的 ONNX fp32 版（456MB、1024×1024 輸入），DINOv3 ViT-B/16 + DPT。
+//! 官方 repo（PramaLLC/BEN3）是 443MB 的 .pth＋torch，這裡走 ONNX：繪匣本來就靠 onnxruntime.dll
+//! 跑反推（tagger.rs），同一支執行環境就能用，不必再帶一個 Python 環境。
 //!
-//! 規格（用 onnxruntime 實際探出來的，跟社群版說明一致）
-//!   輸入  pixel_values: float32 [1, 3, 512, 512]（NCHW，RGB，0～1）
-//!   輸出  alpha:        float32 [1, 1, 512, 512]（0～1，直接就是前景遮罩）
+//! 為什麼換掉原本那顆（2026-12-10）：原本是社群 int8 量化版（148MB、512×512 輸入）。
+//! 量化損失＋一半的解析度，摳出來的邊緣明顯毛（髮絲、半透明處最明顯），使用者回報「邊緣太次」。
+//! 換成 fp32＋1024 之後邊緣細節好一個檔次，代價是檔案 148MB → 456MB、推理慢一些。
 //!
-//! 前處理照官方 ben3.py：整張縮到 512×512（不保持長寬比，cv2 INTER_LANCZOS4 → 這裡用 Lanczos3）、
+//! 規格（社群卡的 config.json 與 ONNX 檔一致）
+//!   輸入  image: float32 [1, 3, 1024, 1024]（NCHW，RGB，0～1）
+//!   輸出  mask:  float32 [1, 1, 1024, 1024]（0～1，直接就是前景遮罩）
+//!
+//! 前處理照官方 ben3.py：整張縮到 SIDE×SIDE（不保持長寬比，cv2 INTER_LANCZOS4 → 這裡用 Lanczos3）、
 //! RGB、除以 255；輸出用 bilinear 放大回原尺寸、乘 255 取整（F.interpolate(align_corners=False) → Triangle）。
 //!
 //! 跟現有的「一鍵去背」（ComfyUI 的 BiRefNet，graphs.rs 的 rembg 模式）的關係：兩個都留。
-//! BiRefNet 444MB、快，日常夠用；BEN3 這條是「不佔 ComfyUI 佇列、可以離線、邊緣更乾淨」的選項。
+//! BiRefNet 走 ComfyUI 佇列；BEN3 這條「不佔佇列、可以離線、邊緣更乾淨」。
 use image::{imageops::FilterType, GrayImage, RgbaImage};
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
@@ -21,12 +25,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 /// 模型檔名（放在 <資料>\models\matte\ 底下，跟 ComfyUI 的模型分開：這支是繪匣自己載入的）
-pub const FILE: &str = "ben3-512-int8-g16-fp16.onnx";
-pub const URL: &str = "https://huggingface.co/square-zero-labs/BEN3/resolve/main/ben3-512-int8-g16-fp16.onnx";
-/// 下載時用來核對大小（2026-12-06 HEAD 查到的）
-pub const SIZE: u64 = 148_289_385;
-/// 模型固定的輸入邊長
-pub const SIDE: u32 = 512;
+pub const FILE: &str = "ben3-1024-fp32.onnx";
+pub const URL: &str = "https://huggingface.co/mohvfx/ben3-onnx/resolve/main/ben3.onnx";
+/// 下載時用來核對大小（社群卡 config.json 寫的 477,779,410 bytes）
+pub const SIZE: u64 = 477_779_410;
+/// 模型固定的輸入邊長（fp32 版 1024；舊的 int8 版是 512）
+pub const SIDE: u32 = 1024;
 
 pub fn dir(data: &Path) -> PathBuf {
     data.join("models").join("matte")
