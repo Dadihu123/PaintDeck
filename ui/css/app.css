@@ -2731,3 +2731,6 @@ html.solo .side-nav { display: none; }
 }
 #wsLayerOut { display: flex; flex-wrap: wrap; gap: 10px; align-content: flex-start; }
 .ws-prompt { width: 100%; margin-top: 8px; resize: vertical; font: inherit; }
+/* 圖層拆分工具列：層數／長邊這種小控制項不要被 flex 拉滿整行 */
+#wsLayerN { width: 62px; }
+#wsLayerScale { width: 96px; flex: none; }
