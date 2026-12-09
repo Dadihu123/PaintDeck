@@ -717,6 +717,29 @@ input.flip-in.go { animation: flipit .28s ease-in-out; }
 .gallery .g { break-inside: avoid; margin-bottom: 12px; position: relative; cursor: pointer; padding: 5px 5px 16px; background: var(--mount); border-radius: 3px;
   box-shadow: 0 2px 0 var(--mount-side), 0 4px 8px rgba(0,0,0,.28); transition: transform .12s; }
 .gallery .g:hover { transform: translateY(-2px) rotate(-.4deg); }
+/* 下載中心的下載清單 */
+.hub-dl { margin: 0 .6rem .4rem; padding: .35rem .55rem; border: 1px solid var(--groove); border-radius: .4rem; }
+.hub-dl > summary { display: flex; align-items: center; gap: .5rem; cursor: pointer; list-style: none; }
+.hub-dl > summary::-webkit-details-marker { display: none; }
+.hub-dl-list { display: grid; gap: .3rem; max-height: 30vh; overflow: auto; margin-top: .35rem; }
+.hub-dl-row { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(6rem, 1fr) auto; align-items: center; gap: .6rem; font-size: .85rem; }
+.hub-dl-row .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hub-dl-row .st { font-size: .78rem; color: var(--label-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hub-dl-row.err .st { color: var(--warn); }
+.hub-dl-row.ok .st { color: var(--ok); }
+.hub-dl-row .bar { height: 6px; }
+/* 相簿 */
+.album-bar { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.album-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--tile, 200px), 1fr)); gap: 14px; padding: 4px; }
+.album-card { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 6px 6px 10px; text-align: left; cursor: pointer;
+  background: var(--mount); border: 0; border-radius: 3px; color: inherit; box-shadow: 0 2px 0 var(--mount-side), 0 4px 8px rgba(0,0,0,.28), 6px 6px 0 -2px var(--mount-side); transition: transform .12s; }
+.album-card:hover, .album-card:focus-visible { transform: translateY(-2px); }
+.album-card .cover { aspect-ratio: 1; width: 100%; object-fit: cover; display: block; background: var(--screen); }
+.album-card .cover.none { display: grid; place-items: center; color: var(--label-dim); font-size: .8rem; }
+.album-card b { font-size: .92rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #f4efe2; }
+.album-card .n { font: .8rem var(--f-data); color: var(--label-dim); }
+.album-pick-list { display: grid; gap: 6px; max-height: 50vh; overflow: auto; margin: .5rem 0; }
+.album-pick-list button { display: flex; justify-content: space-between; gap: .5rem; text-align: left; }
 .gallery .g img { width: 100%; height: auto; display: block; }
 /* 收藏鈕：收藏了一直看得到；沒收藏的 ☆ 滑鼠移上去（或鍵盤選到）才出現 */
 .gallery .g .fav { position: absolute; top: 7px; right: 7px; min-width: 30px; height: 30px; padding: 0; border: 0; border-radius: 50%;
@@ -1556,6 +1579,12 @@ input.sh-num { width: 64px; flex: none; }
 
 /* ---------------------------------------------------------------- 雲端顯卡設定（助手頁「雲端設定…」） */
 #agCloudModal .dialog { width: min(760px, 100%); }
+.ac-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 6px 0 10px; }
+.ac-card { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; text-align: left; padding: 10px 12px; border-radius: var(--r, 8px); border: 1px solid var(--line); background: var(--panel2, rgba(255,255,255,.03)); color: inherit; cursor: pointer; transition: border-color .15s, background .15s; }
+.ac-card b { font-size: 13px; }
+.ac-card span { font-size: 12px; color: var(--muted); line-height: 1.35; }
+.ac-card[aria-checked="true"] { border-color: var(--ph-green, #4ade80); background: rgba(74, 222, 128, .08); box-shadow: 0 0 0 1px rgba(74, 222, 128, .25); }
+@media (max-width: 600px) { .ac-cards { grid-template-columns: 1fr; } }
 .ac-pane { display: flex; flex-direction: column; gap: 6px; }
 .ac-grid { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 8px; }
 .ac-grid.two { grid-template-columns: 1fr 1fr; }
@@ -1957,6 +1986,22 @@ body.docking { cursor: grabbing; user-select: none; }
 .nodes-gpu { font-weight: 700; min-width: 130px; }
 .nodes-row input[type=text] { width: auto; }
 .nodes-remote { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; background: var(--case-2); border-radius: 5px; padding: 8px 10px; box-shadow: inset 0 1px 2px var(--groove); }
+.nodes-card { flex-direction: column; align-items: stretch; gap: 8px; padding: 10px 12px; }
+.nodes-card-head { align-items: flex-end; }
+.nodes-mode { display: inline-flex; border: 1px solid var(--groove); border-radius: 5px; overflow: hidden; }
+.nodes-mode-btn { background: transparent; color: var(--label-dim); border: 0; padding: 4px 10px; font-size: 12px; cursor: pointer; }
+.nodes-mode-btn.on { background: var(--accent, #e07a38); color: #fff; font-weight: 700; }
+.nodes-pane { display: grid; gap: 6px; }
+.nodes-pane[hidden] { display: none; }
+.nodes-f-sm { min-width: 96px; max-width: 130px; }
+.nodes-auth { display: grid; gap: 6px; }
+.nodes-auth-pre { margin: 0; padding: 7px 9px; background: var(--case-1, rgba(0,0,0,.2)); border-radius: 4px; font-size: 11px; line-height: 1.45; white-space: pre-wrap; word-break: break-all; user-select: all; }
+.nodes-ssh-hint { color: var(--warn, #e09a38); }
+.nodes-test-msg.ok { color: var(--ok); }
+.nodes-test-msg.err { color: var(--err, #e05252); }
+.nodes-dot.wait { background: var(--warn, #e09a38); }
+.remote-model-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.remote-model-bar[hidden] { display: none; }
 .nodes-f { display: inline-flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--label-dim); min-width: 160px; }
 .nodes-f-url { flex: 1 1 240px; }
 .nodes-f input { width: 100%; min-width: 0; }
@@ -2159,7 +2204,6 @@ html.solo .unit { grid-template-rows: minmax(0, 1fr); }
 #promptBox > .lbl .tools select { flex: 0 1 auto; max-width: 7rem; }
 #promptBox > .lbl::after { display: none; }
 #promptBox .stage-add { border: 1px dashed var(--case-lo); font-size: .75rem; }
-#promptBox .batch-row { justify-self: end; font-size: .72rem; }
 .prompt-tabs, #viewSrc { display: flex; gap: .35rem; flex: none; align-items: center; }
 #page-gen #viewSrc .akey { min-height: 0; height: 1.15rem; padding-block: 0; padding-inline: .45rem; font-size: .72rem; line-height: 1; }   /* 讀數列一行高，切換鍵不要把它撐高、壓到觀景窗 */
 .prompt-tabs { margin-bottom: .25rem; }
@@ -2192,6 +2236,11 @@ html.solo .unit { grid-template-rows: minmax(0, 1fr); }
 #genRow { padding: .2rem 0 .35rem; flex-wrap: nowrap; position: sticky; bottom: 0; z-index: 2; background: var(--case-2); }   /* 卡片被參考圖、負面詞撐高要捲時，生成鍵黏在卡底 */
 .stage-refs #refTray:not(:has(.ref-card)) { display: none; }   /* 還沒有參考圖：標題列的「＋參考圖」就夠了 */   /* 窄的時候膠囊列自己換行，生成鍵留在右邊（整排換行會把生成鍵擠到下一行、卡片要捲才看得到） */
 #capRow { flex: 1 1 0; min-width: 0; }
+#capRow .cap-chip { flex: 0 0 auto; white-space: nowrap; }   /* 膠囊不准被壓：不然字會一個一個直排（右欄窄的時候） */
+/* 右欄（stage-split）窄：膠囊列自己一行，遠端／停／生成在下一行，生成鍵撐滿 */
+.stage-split #genRow { flex-wrap: wrap; row-gap: .45rem; }
+.stage-split #capRow { flex: 1 1 100%; }
+.stage-split #genBtn { flex: 1 1 10rem; }
 #genBtn { flex: 0 1 10rem; min-width: 7.5rem; padding: .4rem .85rem; min-height: 3.25rem; }
 #capRow .v { max-width: 11rem; }
 #capRow [data-cap=source]::before, #capRow [data-cap=pe]::before { content: ""; width: .4rem; height: .4rem; border-radius: 50%; background: var(--ph-green); }

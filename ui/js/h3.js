@@ -2,7 +2,7 @@
 // 起手式 → 素材板（每個素材選用途）＋分鏡卡 → 網頁組成 H3 官方格式提示詞 → 雲端或這台電腦出片，成品進圖庫。
 // 後端：src-tauri\src\h3.rs（h3_mode "board" 組節點圖）、server\api_h3.rs（/api/h3/*）、server\api_cloud.rs（雲端功能包、上傳素材、送圖收成品）。
 // 設計在 design\H3素材板_設計.md；舊範本 resources\h3\templates.json 收在「舊範本」下拉（由 E:\AI\minimax_h3\templates_lib\make_templates.py 產生）。
-import { $$, el, api, toast, store, fileB64 } from "./util.js";
+import { $$, el, api, toast, store, fileB64, galleryThumbUrl } from "./util.js";
 import { pickFromGallery, openLightboxRecord } from "./gallery.js";
 import { app } from "./state.js";
 import * as agent from "./agent.js";
@@ -1046,7 +1046,12 @@ function paintLocal() {
   else out.push(l.models.length ? `找到 H3 模型：${l.models.join("、")}` : "ComfyUI 有 H3 節點，但 diffusion_models 裡沒有 H3 模型（10Eros 或官方 H3）。");
   if (l.pick) out.push(`模型選「預設」時本機用：${l.pick}`);
   if (l.online && l.nodes && !l.chunk) out.push("沒裝 ComfyUI-KJNodes：「低顯存」切塊用不了（8～12GB 顯卡建議裝）。");
-  out.push("8GB 顯卡用 10Eros w4a8（14GB）＋低顯存切塊跑得動：512×768 5 秒約 3～4 分鐘、640×960 約 6 分鐘；記憶體要 32GB。安裝精靈的「H3 影片（本機，選配）」包會下載它。");
+  if (l.online && l.nodes) {
+    out.push(l.split_encode
+      ? "兩段式省記憶體已就緒：選 w4a8／GGUF 時自動切開「32B 編碼 → 釋放 15GB → 生片」，32GB 記憶體不易卡死。"
+      : "ComfyUI 缺少 SaveConditioning／ConditioningLoader 節點，無法啟用兩段式省記憶體。");
+  }
+  out.push("8GB 顯卡用 10Eros w4a8（14GB）＋低顯存切塊＋兩段式省記憶體：512×768 5 秒約 3～4 分鐘；安裝精靈的「H3 影片（本機，選配）」包會下載它。");
   lines(F("h3Local"), out);
 }
 
@@ -1149,6 +1154,7 @@ function params() {
   if (vid) p.src_wh = [vid.m.w, vid.m.h];
   if (F("h3Model").value) p.model = F("h3Model").value;
   if (F("h3Chunks").value) p.ff_chunks = +F("h3Chunks").value;
+  if (F("h3SplitEncode")?.value) p.split_encode = F("h3SplitEncode").value;
   p.steps = +F("h3Steps").value || 8;
   p.sampler = F("h3Sampler").value.trim() || "res_multistep";
   p.scheduler = F("h3Scheduler").value.trim() || "simple";
@@ -1300,7 +1306,7 @@ function addOutRec(rec) {
   const box = F("h3Out");
   if (outs.length === 1) box.replaceChildren();
   box.prepend(el("div", { class: "h3-outcell" },
-    el("button", { type: "button", class: "h3-thumb", title: "打開", onclick: () => openLightboxRecord(rec, outs) }, el("img", { src: `/thumb/${rec.id}`, alt: "", loading: "lazy" })),
+    el("button", { type: "button", class: "h3-thumb", title: "打開", onclick: () => openLightboxRecord(rec, outs) }, el("img", { src: galleryThumbUrl(rec.id), alt: "", loading: "lazy" })),
     btn("接著拍", () => continueFrom(rec), "akey sm", "新的一支：從這支的結尾接著拍")));
 }
 

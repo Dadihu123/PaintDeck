@@ -1,5 +1,5 @@
 // 生成頁：表單、模式切換、送出任務、即時預覽、結果列與圖片動作
-import { $, $$, el, api, toast, debounce, store, uploadFile, pickFile, makeDrop, openModal, closeModal, modeName, isVideo, IMAGE_ONLY_ACTS, VIDEO_ONLY_ACTS, fmtSecs } from "./util.js";
+import { $, $$, el, api, toast, debounce, store, uploadFile, pickFile, makeDrop, openModal, closeModal, modeName, isVideo, IMAGE_ONLY_ACTS, VIDEO_ONLY_ACTS, fmtSecs, galleryImgUrl, galleryThumbUrl } from "./util.js";
 import { mediaSlotsControl } from "./video-slots.js";
 import { editPlan, isEditLora, isSpeedLora } from "./mossplan.mjs";
 import { app } from "./state.js";
@@ -30,7 +30,7 @@ import * as posewear from "./posewear.js";
 import * as booru from "./booru.js";
 import * as lk from "./lockedchips.js";
 import * as imgmeta from "./imgmeta.js";
-import { refreshGenNode } from "./nodes.js";
+import { refreshGenNode, lastNodes } from "./nodes.js";
 
 const SIZES = [
   ["直 1024×1536", 1024, 1536], ["直 832×1216", 832, 1216], ["直 896×1152", 896, 1152], ["方 1024×1024", 1024, 1024],
@@ -86,6 +86,7 @@ export const S = {
   mode: "txt2img", init: null, mask: null, ctrl: null,
   loras: [], openNotes: new Set(), results: [], current: null, lastSeed: null, pending: new Map(), running: null, previewUrl: null,
   locked: [],  // 鎖定角色標籤（lockedchips.js）：送出時接在提示詞最前面
+  remoteNode: null, remoteModels: null,  // 手動選遠端節點時的動態模型／LoRA 清單（P2）
 };
 
 let snapEnabled = false;
@@ -99,7 +100,8 @@ function snapSamplerDefaults() {
   if (!samplerSpecified.steps) F("steps").value = turbo ? 10 : 20;
   if (!samplerSpecified.cfg) F("cfg").value = turbo ? 1 : 4.5;
 }
-const snapActive = () => fam() === "anima" && S.mode === "img2img" && effectiveMode() === "multiref";
+const SNAP_FAMS = ["anima", "moss"]; // Anima＝SnapRefSimple；MOSS＝SnapRef-Moss（沒有模式、最多 4 張）
+const snapActive = () => SNAP_FAMS.includes(fam()) && S.mode === "img2img" && effectiveMode() === "multiref";
 
 function drawSnapControls() {
   const reason = !snapCaps ? "正在讀取 SnapRef 模式…" : snapCaps.error ||
@@ -107,6 +109,7 @@ function drawSnapControls() {
   F("snapStatus").textContent = reason;
   F("snapStatus").hidden = !reason;
   for (const b of $$("[data-snap]")) {
+    b.hidden = fam() === "moss";
     const incompatible = b.dataset.snap === "style" && snapSettings.adapter &&
       !snapCaps?.style_adapters?.includes(snapSettings.adapter);
     b.disabled = !!reason || incompatible || !snapCaps.modes.includes(b.dataset.snap);
@@ -119,18 +122,18 @@ function drawSnapControls() {
 
 function syncSnapPanel() {
   const active = snapActive();
-  F("snapUse").hidden = fam() !== "anima" || S.mode !== "img2img";
+  F("snapUse").hidden = !SNAP_FAMS.includes(fam()) || S.mode !== "img2img";
   F("snapEnable").classList.toggle("on", active);
   F("snapRedraw").classList.toggle("on", !active);
   F("snapRedraw").disabled = refs.get().length > 1;
   F("snapRedraw").title = F("snapRedraw").disabled ? "請先移除第 2 張以後的參考圖" : "";
   F("snapPanel").hidden = !active;
-  F("snapChar").disabled = refs.get().length >= 8;
+  F("snapChar").disabled = refs.get().length >= refs.maxRefs(fam());
   if (active && !snapVisible) {
     beforeSnap = { model: F("model").value, steps: F("steps").value, cfg: F("cfg").value };
-    snapSamplerDefaults();
+    if (fam() === "anima") snapSamplerDefaults();
     snapCaps = null;
-    api("/api/snapref").then(c => { snapCaps = c; drawSnapControls(); })
+    api("/api/snapref?family=" + fam()).then(c => { snapCaps = c; drawSnapControls(); })
       .catch(e => { snapCaps = { error: e.message }; drawSnapControls(); });
   }
   if (!active && snapVisible && beforeSnap?.model === F("model").value) {
@@ -147,13 +150,15 @@ const F = (id) => $("#" + id);
 const onGenPage = () => app.page === "gen" || app.page === "taglib";
 const num = (id) => parseFloat(F(id).value);
 // 模型家族由伺服器看檔頭判斷（anima／qwen21／moss）；LoRA 只能用在同家族的模型上
+// 目前生效的模型清單：手動選了遠端節點時讀該遠端 ComfyUI 的清單（P2），否則讀主節點
+const activeModels = () => S.remoteModels || app.state?.models || {};
 // 內建畫得出來的模型家族（families.rs 的 BUILTIN）；SDXL、Flux、SD1.5 這些靠匯入的工作流組
 const BUILTIN_FAMS = ["anima", "qwen21", "moss", "krea2", "mmimage", "sdxl"];
 // 設定頁匯入的生圖工作流組（值是 wf:<id>）算 custom：模型照工作流，步數、CFG 預設也照工作流（可勾「用生成頁的」）
-const fam = (name = F("model").value) => (name || "").startsWith("wf:") ? "custom" : app.state?.models?.unet_family?.[name] || "anima";
-/** 這台電腦上某個家族要用哪顆模型：Qwen 2.1 先官方 Turbo、再其他 Turbo（turboOnly 時到此為止）、再任何一顆；MiniMax 先 w4a8（8GB 能跑） */
+const fam = (name = F("model").value) => (name || "").startsWith("wf:") ? "custom" : activeModels().unet_family?.[name] || "anima";
+/** 這台電腦（或選定遠端節點）上某個家族要用哪顆模型：Qwen 2.1 先官方 Turbo、再其他 Turbo（turboOnly 時到此為止）、再任何一顆；MiniMax 先 w4a8（8GB 能跑） */
 function familyModel(f, turboOnly = false) {
-  const ms = Object.entries(app.state?.models?.unet_family || {}).filter(([, x]) => x === f).map(([n]) => n);
+  const ms = Object.entries(activeModels().unet_family || {}).filter(([, x]) => x === f).map(([n]) => n);
   if (f === "qwen21") {
     const turbo = ms.filter((n) => /turbo/i.test(n));
     return turbo.find((n) => OFFICIAL_TURBO.test(n)) || turbo[0] || (turboOnly ? undefined : ms[0]);
@@ -161,17 +166,17 @@ function familyModel(f, turboOnly = false) {
   return ms.find((n) => /w4a8/i.test(n)) || ms[0];
 }
 // 選到的工作流組（/api/state 的 models.image_workflows 其中一筆：{id, name, modes, family, options}）；不是工作流或找不到就是 null
-const wfSet = (name = F("model").value) => ((name || "").startsWith("wf:") ? (app.state?.models?.image_workflows || []).find((w) => w.id === name) || null : null);
+const wfSet = (name = F("model").value) => ((name || "").startsWith("wf:") ? (activeModels().image_workflows || []).find((w) => w.id === name) || null : null);
 // 工作流組的模型家族（看檔頭；認不出來＝null：LoRA 就都不篩）
 const wfFam = () => { const f = wfSet()?.family; return f && f !== "other" ? f : null; };
-const famLabel = (f) => app.state?.models?.family_names?.[f] || f;
+const famLabel = (f) => activeModels().family_names?.[f] || f;
 const famShort = (f) => famLabel(f).replace(/（.*?）/g, "").trim();  // 「SDXL（含 Pony…）」→「SDXL」
-const loraFam = (l) => (app.state?.models?.loras || []).find((x) => x.name === l.name)?.family;
-// LoRA 不能用在目前的模型上：內建模型要同家族；工作流組看它自己的家族（LoRA 的家族認不出來＝other 照樣可以接，跟後端 prepare 一樣）
+const loraFam = (l) => (activeModels().loras || []).find((x) => x.name === l.name)?.family;
+// LoRA 不能用在目前的模型上：內建模型要同家族；遠端節點上認不出家族的 LoRA（other）照樣放行
 const mismatch = (l) => {
   const lf = loraFam(l);
   if (!lf) return false;
-  if (fam() !== "custom") return lf !== fam();
+  if (fam() !== "custom") return lf !== fam() && !(S.remoteModels && lf === "other");
   const sf = wfFam();
   return !!sf && lf !== "other" && lf !== sf;
 };
@@ -184,7 +189,9 @@ let assetDrawer = null;  // 提示詞上面的資產抽屜（assetdrawer.js）
 // 滑桿 ↔ 數值顯示的對照（init 和 applyForm 都要用，所以放模組層級）
 const FADER_OUTS = [["denoise", "denoiseOut"], ["ipGrow", "ipGrowOut"], ["ipBlur", "ipBlurOut"], ["ipPad", "ipPadOut"], ["upDenoise", "upDenoiseOut"],
     ["hiresScale", "hiresScaleOut"], ["hiresDenoise", "hiresDenoiseOut"], ["ctrlStr", "ctrlStrOut"], ["ctrlEnd", "ctrlEndOut"], ["stripDenoise", "stripDenoiseOut"],
-    ["opFeather", "opFeatherOut"], ["detailDenoise", "detailDenoiseOut"], ["ipSoft", "ipSoftOut"], ["ipCtx", "ipCtxOut"], ["fdDenoise", "fdDenoiseOut"]];
+    ["opFeather", "opFeatherOut"], ["detailDenoise", "detailDenoiseOut"], ["ipSoft", "ipSoftOut"], ["ipCtx", "ipCtxOut"], ["fdDenoise", "fdDenoiseOut"],
+    // 26.1208.2 上游新增：Steppe 一步放大與 Anima 畫師混合器的滑桿（升頻銳利度、Steppe 銳利度、融合強度）
+    ["upHff", "upHffOut"], ["steppeHff", "steppeHffOut"], ["amStrength", "amStrengthOut"]];
 
 // 任何未攔截的錯誤都要跳出來：以前這裡出錯是「靜默失敗」，只看得到部分欄位有變
 const shownErrors = new Set();
@@ -257,7 +264,7 @@ export function init() {
   attachAutocomplete(F("negative"), F("acNeg"));
   promptx.init({ prompt: F("prompt"), negative: F("negative"), family: () => fam(), save: () => save() });
   watchPromptValue(F("prompt"), debounce(renderTrig, 150));
-  promptsec.init({ prompt: F("prompt"), wrap: F("prompt").parentElement, mount: F("promptSecs"), toggle: F("promptSecBtn"), batch: F("batchLines"), save: () => save() });
+  promptsec.init({ prompt: F("prompt"), wrap: F("prompt").parentElement, mount: F("promptSecs"), toggle: F("promptSecBtn"), save: () => save() });
   // 全形標點自動換半形（autocomplete.js 的 fixPunct）：開關
   const pf = F("punctFixBtn");
   const pfShow = () => { pf.classList.toggle("on", punctFixOn()); pf.setAttribute("aria-pressed", String(punctFixOn())); };
@@ -362,7 +369,15 @@ export function init() {
   F("qwen21Cache").onchange = () => save();
   F("ipMethod").onchange = () => { F("denoise").value = F("ipMethod").value === "lllite" ? 1 : 0.75; F("denoiseOut").textContent = F("denoise").value; save(); };
   F("ipArea").onchange = () => { F("ipPadRow").hidden = F("ipArea").value !== "masked"; save(); };
+  F("upModel").onchange = () => { syncUpscaleUi(); save(); };
   F("upRefine").onchange = () => { F("upRefineRow").hidden = !F("upRefine").checked; save(); };
+  F("hiresOn").addEventListener("change", () => { if (F("hiresOn").checked && F("steppeOn")) { F("steppeOn").checked = false; save(); } });
+  F("steppeOn")?.addEventListener("change", () => { if (F("steppeOn").checked) { F("hiresOn").checked = false; save(); } });
+  for (const [btnId, kind] of [["steppeInstallBtn", "steppe"], ["upSteppeInstallBtn", "steppe"], ["amInstallBtn", "artist_mixer"]]) {
+    const b = F(btnId);
+    if (b) b.onclick = () => installPlugin(kind, b);
+  }
+  refreshPlugins();
   F("stripRefine").onchange = () => { F("stripRefineRow").hidden = !F("stripRefine").checked; save(); };
   for (const id of ["stripEngine", "sheetEngine"]) {
     const sel = F(id);
@@ -539,7 +554,7 @@ export function init() {
   };
   library.init({
     collect: libSnapshot, apply: applyLibSet, insert: appendPrompt, replace: (t) => { F("prompt").value = t; save(); },
-    family: () => fam(), famOf: (m) => app.state?.models?.unet_family?.[m] || "", current: () => S.current, promptEl: () => F("prompt"),
+    family: () => fam(), famOf: (m) => activeModels().unet_family?.[m] || "", current: () => S.current, promptEl: () => F("prompt"),
     onChange: fillSnippets,
   });
 
@@ -571,9 +586,67 @@ export function init() {
   restore();
   seedRecent();
 
-  // 多節點「送到」下拉：開頁先填一次，之後每 15 秒（看得到頁面時）跟按生成前各更新一次排隊數
-  refreshGenNode();
+  // 多節點「送到」下拉＋主生成頁遠端 ComfyUI 入口（P1）＋選遠端節點動態查模型（P2）
+  const genNode = F("genNode");
+  if (genNode) genNode.onchange = () => syncNodeModels(genNode.value);
+  const genNodeCfg = F("genNodeCfg");
+  if (genNodeCfg) {
+    genNodeCfg.onclick = () => {
+      app.showPage("settings");
+      setTimeout(() => document.getElementById("setNodes")?.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
+    };
+  }
+  if (F("remoteModelReload")) F("remoteModelReload").onclick = () => syncNodeModels(F("genNode")?.value || "", { force: true });
+  if (F("remoteModelBack")) F("remoteModelBack").onclick = () => { if (F("genNode")) F("genNode").value = ""; syncNodeModels(""); };
+  refreshGenNode().then(() => { if (genNode?.value) syncNodeModels(genNode.value); });
   setInterval(() => { if (document.visibilityState === "visible") refreshGenNode(); }, 15000);
+}
+
+let remoteReqSeq = 0;
+
+/** 切換生成頁「送到」下拉時：選到遠端節點就動態抓它的模型／LoRA 清單（P2），切回自動／本機立刻恢復主節點清單 */
+async function syncNodeModels(nodeId, { force = false } = {}) {
+  const bar = F("remoteModelBar"), txt = F("remoteModelText");
+  const info = nodeId ? lastNodes().find((n) => n.id === nodeId) : null;
+  if (!info || info.kind !== "remote") {
+    const hadRemote = !!S.remoteModels;
+    S.remoteNode = null;
+    S.remoteModels = null;
+    app.remoteModels = null;
+    if (bar) bar.hidden = true;
+    if (hadRemote && app.state) applyModels(app.state.models || {});
+    return;
+  }
+  if (!force && S.remoteNode?.id === nodeId && S.remoteModels) return;
+  const seq = ++remoteReqSeq;
+  if (bar && txt) {
+    bar.hidden = false;
+    txt.textContent = `正在讀取遠端節點「${info.name}」的模型清單…`;
+  }
+  try {
+    const r = await api(`/api/nodes/${encodeURIComponent(nodeId)}/models`, { timeout: 25000 });
+    if (seq !== remoteReqSeq) return;
+    S.remoteNode = { id: nodeId, name: r.name || info.name };
+    S.remoteModels = r.models || {};
+    app.remoteModels = S.remoteModels;
+    const unetCount = (S.remoteModels.unets || []).length;
+    const loraCount = (S.remoteModels.loras || []).length;
+    if (bar && txt) {
+      bar.hidden = false;
+      txt.textContent = `遠端節點「${S.remoteNode.name}」：已切換成它的模型清單（${unetCount} 個模型、${loraCount} 個 LoRA）`;
+    }
+    applyModels(S.remoteModels);
+  } catch (e) {
+    if (seq !== remoteReqSeq) return;
+    S.remoteNode = null;
+    S.remoteModels = null;
+    app.remoteModels = null;
+    if (bar && txt) {
+      bar.hidden = false;
+      txt.textContent = `讀不到遠端節點「${info.name}」的模型清單：${e.message}`;
+    }
+    toast(`讀遠端模型清單失敗：${e.message}`, "err");
+  }
 }
 
 // 換模型：卡匣插槽的卡帶退出再插入（動畫在 motion.css 第 11 段）
@@ -599,8 +672,7 @@ async function seedRecent() {
 }
 
 // ---------------------------------------------------------------- 伺服器狀態（模型清單等）
-export function onState(st) {
-  const m = st.models || {};
+function applyModels(m) {
   fillModels(m);
   mmEncoders(m.text_encoders || []);
   assetDrawer?.refresh();
@@ -609,12 +681,17 @@ export function onState(st) {
   fillSelect(F("scheduler"), m.schedulers || ["simple"], store.get("form", {}).scheduler || "simple");
   const ts = F("turboLora");
   speedup.fillTurbo(ts, m.turbo_loras, ts.value || store.get("form", {}).turboLora || "");
-  for (const id of ["hiresUpscaler", "upModel"]) fillSelect(F(id), m.upscalers || [], store.get("form", {})[id] || "4x-AnimeSharp.safetensors");
-  // 選單都有選項了：之後以畫面上的值為準
+  fillSelect(F("hiresUpscaler"), m.upscalers || [], store.get("form", {}).hiresUpscaler || "4x-AnimeSharp.safetensors");
+  const upOpts = [
+    ["steppe:wan21", "Steppe 一步放大（Anima／Qwen・不改臉免二採）"],
+    ["steppe:flux2", "Steppe 一步放大（MOSS／FLUX.2・不改臉免二採）"],
+    ...(m.upscalers || []).map((u) => [u, u]),
+  ];
+  fillSelect(F("upModel"), upOpts, store.get("form", {}).upModel || "steppe:wan21");
+  syncUpscaleUi();
   for (const k of Object.keys(pendingSel)) delete pendingSel[k];
   library.fillPickers();
   if (!F("negative").value) F("negative").value = defaultNeg();  // 工作流：空白＝照工作流自己的負面提示詞
-  // 已加入的 LoRA 同步最新的上下限設定（例如滑桿的可用範圍）
   const meta = Object.fromEntries((m.loras || []).map((x) => [x.name, x]));
   for (const l of S.loras) if (meta[l.name]) Object.assign(l, { min: meta[l.name].min, max: meta[l.name].max, slider: meta[l.name].slider });
   renderLoras();
@@ -622,6 +699,48 @@ export function onState(st) {
   try { modelHint(); } finally { wfFresh = false; }
   promptx.refresh();
   prompttabs.refresh();
+}
+
+function syncUpscaleUi() {
+  const isSteppe = (F("upModel")?.value || "").startsWith("steppe:");
+  if (F("upHffRow")) F("upHffRow").hidden = !isSteppe;
+  if (F("upRefineWrap")) F("upRefineWrap").hidden = isSteppe;
+  if (F("upRefineRow")) F("upRefineRow").hidden = isSteppe || !F("upRefine")?.checked;
+}
+
+let pluginStatus = null;
+async function refreshPlugins() {
+  try {
+    pluginStatus = await api("/api/plugins/status");
+    const stLoaded = !pluginStatus.online || !!pluginStatus.steppe?.loaded;
+    const amLoaded = !pluginStatus.online || !!pluginStatus.artist_mixer?.loaded;
+    if (F("steppePluginBar")) F("steppePluginBar").hidden = stLoaded;
+    if (F("upSteppePluginBar")) F("upSteppePluginBar").hidden = stLoaded;
+    if (F("amPluginBar")) F("amPluginBar").hidden = amLoaded;
+  } catch {}
+}
+
+async function installPlugin(kind, btn) {
+  const orig = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "安裝中…";
+  try {
+    const r = await api(`/api/plugins/${kind}/install`, { json: {} });
+    toast(r.restart ? "外掛已安裝完成，請重開 ComfyUI 讓新節點生效" : "外掛已就緒", "ok");
+    await refreshPlugins();
+  } catch (e) {
+    toast("安裝外掛失敗：" + e.message, "err");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
+}
+
+export function onState(st) {
+  // 正看著遠端節點模型清單時，主節點狀態刷新不要把遠端選單洗回本機
+  if (S.remoteModels) return;
+  applyModels(st.models || {});
+  refreshPlugins();
 }
 
 // 模型選單依家族分組；認不出家族的模型（例如別的架構）不列出，免得選了跑不動
@@ -653,7 +772,7 @@ function fillModels(m) {
     toast(`原本選的模型「${had.replace(/\.safetensors$/, "")}」不在清單裡了，改用「${sel.selectedOptions[0]?.textContent || sel.value}」，步數和 CFG 換成它的預設`, "err");
   }
   // ComfyUI 連上了、卻一個認得的模型都沒有（多半是安裝精靈跳過了下載）：給一個回到下載畫面的入口
-  F("noModels").hidden = !(app.state?.online && Array.isArray(m.unets)) || sel.options.length > 0;
+  F("noModels").hidden = !((app.state?.online || !!S.remoteModels) && Array.isArray(m.unets)) || sel.options.length > 0;
   // 只有 SDXL、Flux 這類內建畫不了的模型（老手）：選單裡不列，告訴他可以把自己的工作流匯進來用。
   // 後端 other_families 另外算了 checkpoints 資料夾的；已經匯入過工作流就不再提
   const other = {};
@@ -770,7 +889,7 @@ const MOSS_NEG = "worst quality, bad anatomy, watermark, jpeg artifact";
 const SDXL_NEG = "worst quality, old, early, low quality, lowres, signature, username, logo, bad hands, mutated hands";
 // SDXL 加速版（Lightning、Hyper、Turbo、DMD2、LCM）：檔名看得出來（跟 graphs.rs is_fast_sdxl 同一套）
 const isFastSdxl = () => /lightning|hyper|turbo|dmd|lcm/i.test(F("model").value || "");
-const sdxlSub = () => app.state?.models?.unet_sub?.[F("model").value] || "";
+const sdxlSub = () => activeModels().unet_sub?.[F("model").value] || "";
 // 生圖工作流：負面詞空白＝照工作流自己寫的
 // Krea 2：Turbo 是 CFG 1，官方範本的負面＝把正面歸零（graphs.rs neg_text），負面詞不會用到；預設留空
 const defaultNeg = () => (fam() === "qwen21" ? (isQwenAnime() ? QWEN_ANIME_NEG : QWEN_NEG) : fam() === "moss" ? MOSS_NEG : fam() === "sdxl" ? SDXL_NEG : fam() === "custom" || fam() === "krea2" ? "" : (app.state?.settings?.negative || ""));
@@ -810,7 +929,7 @@ async function have4b() {
 
 // MOSS 色彩／深度控制的轉接器（darask0，2026-10-31）：用一般 LoRA 載入器掛，所以放在 loras 底下；graphs.rs MOSS_CONTROL_LORA
 const MOSS_CONTROL = listed({ re: /(^|[\\/])moss-color-depth-control[^\\/]*\.safetensors$/i, rel: "loras/moss/moss-color-depth-control.safetensors" });
-const controlLora = () => (app.state?.models?.loras || []).find((x) => MOSS_CONTROL.is(x.name));
+const controlLora = () => (activeModels().loras || []).find((x) => MOSS_CONTROL.is(x.name));
 
 // MOSS 照指令改圖（2026-10-30）：圖生圖時輸入圖當參考圖（ComfyUI 的 TextEncodeMOSSImageEdit，comfy_moss 補丁移植），掛編輯 LoRA
 // 預設的 chinoll Moss-Image-Edit 在 MOSS 包裡；使用者自己掛了別的編輯 LoRA（Civitai）就不加
@@ -884,7 +1003,7 @@ function syncMossSub() {
 function setMossSub(id) {
   if (id === "a2r") {
     if (!a2rCur()) {
-      const first = MOSS_A2R.find((a) => (app.state?.models?.loras || []).some((x) => a.is(x.name)));
+      const first = MOSS_A2R.find((a) => (activeModels().loras || []).some((x) => a.is(x.name)));
       if (first) setMossA2R(first.id);
       else toast("這台沒裝 A2R 或 Realism 的 LoRA", "err");
     } else setMossEdit(true);
@@ -922,7 +1041,7 @@ function setMossA2R(id) {
     renderLoras(); syncA2R(); save();
     return;
   }
-  const l = (app.state?.models?.loras || []).find((x) => item.is(x.name));
+  const l = (activeModels().loras || []).find((x) => item.is(x.name));
   if (!l) {
     F("mossA2R").value = "";
     return fetchListed(item.rel, ` ${item.label}`, "?", () => setMossA2R(item.id));
@@ -959,7 +1078,7 @@ function setMossA2R(id) {
 function syncA2R() {
   const sel = F("mossA2R");
   if (!sel) return;
-  const have = (a) => (app.state?.models?.loras || []).some((x) => a.is(x.name));
+  const have = (a) => (activeModels().loras || []).some((x) => a.is(x.name));
   const cur = a2rCur();
   const want = MOSS_A2R.filter((a) => have(a) || a === cur);
   sel.replaceChildren(el("option", { value: "" }, "關"), ...want.map((a) => el("option", { value: a.id }, a.label + (have(a) ? "" : "（未安裝）"))));
@@ -969,7 +1088,7 @@ function syncA2R() {
 function ensureEditLora() {
   // 任何編輯類 LoRA（含 Realism／NO1）都算：有就不補 chinoll（參考工作流只掛一條）
   if (S.loras.some((l) => l.enabled && isEditLora(l.name))) return;
-  const l = (app.state?.models?.loras || []).find((x) => MOSS_EDIT.is(x.name));
+  const l = (activeModels().loras || []).find((x) => MOSS_EDIT.is(x.name));
   if (!l) return;
   S.loras.push({ name: l.name, strength: MOSS_EDIT.strength, enabled: true, title: l.title, min: l.min, max: l.max, slider: l.slider });
 }
@@ -984,7 +1103,7 @@ function setMossEdit(on) {
   }
   if (F("denoiseOut")) F("denoiseOut").textContent = F("denoise").value;
   if (on && !S.loras.some((l) => l.enabled && isEditLora(l.name))) {
-    const l = (app.state?.models?.loras || []).find((x) => MOSS_EDIT.is(x.name));
+    const l = (activeModels().loras || []).find((x) => MOSS_EDIT.is(x.name));
     if (!l) fetchListed("loras/moss/moss_edit_chinoll.safetensors", " MOSS 編輯 LoRA", "300 MB", () => F("mossEdit").checked && setMossEdit(true));
     else {
       const have = S.loras.find((x) => x.name === l.name);
@@ -1005,7 +1124,7 @@ const MOSS_DEBAND = listed({ re: /(^|[\\/])moss_image_sft_banding_fix_L37-41[^\\
 const debandOn = () => S.loras.some((l) => l.enabled && MOSS_DEBAND.is(l.name));
 function setMossDeband(on) {
   if (on) {
-    const l = (app.state?.models?.loras || []).find((x) => MOSS_DEBAND.is(x.name));
+    const l = (activeModels().loras || []).find((x) => MOSS_DEBAND.is(x.name));
     if (!l) {
       F("mossDeband").checked = false;
       return fetchListed(MOSS_DEBAND.rel, " MOSS 去色帶修正", "1.1 GB", () => { F("mossDeband").checked = true; setMossDeband(true); });
@@ -1040,7 +1159,7 @@ function setMossAccel(id) {
     renderLoras(); syncAccel(); modelHint(); save();
     return;
   }
-  const l = (app.state?.models?.loras || []).find((x) => item.is(x.name));
+  const l = (activeModels().loras || []).find((x) => item.is(x.name));
   if (!l) {
     // 這一檔沒裝：選單退回原本那檔，並問要不要下載
     F("mossAccel").value = before ? before.id : "";
@@ -1057,7 +1176,7 @@ function setMossAccel(id) {
 function syncAccel() {
   const sel = F("mossAccel");
   if (!sel) return;
-  const have = (a) => (app.state?.models?.loras || []).some((x) => a.is(x.name));
+  const have = (a) => (activeModels().loras || []).some((x) => a.is(x.name));
   const cur = accelCur();
   const want = MOSS_ACCEL.filter((a) => have(a) || a === cur);
   sel.replaceChildren(el("option", { value: "" }, "關"), ...want.map((a) => el("option", { value: a.id }, a.label + (have(a) ? "" : "（未安裝）"))));
@@ -1100,7 +1219,7 @@ const distillCur = () => QWEN21_DISTILL.find((d) => S.loras.some((l) => l.enable
 // 一致性／零位移 LoRA：檔名各家寫法不同（Qwen21-无位移一致性consistency、qwen-image-2.1-consistency…）
 const CONSIST_RE = /consisten|一致|无位移|無位移/i;
 const consistOf = (name) => CONSIST_RE.test(name || "");
-const consistLoraOf = () => (app.state?.models?.loras || []).find((x) => consistOf(x.name)) || null;
+const consistLoraOf = () => (activeModels().loras || []).find((x) => consistOf(x.name)) || null;
 
 /** 選一檔蒸餾 LoRA（""＝不用）：先清掉其他檔，再掛這一檔並改步數／CFG */
 function setQwen21Distill(id) {
@@ -1112,7 +1231,7 @@ function setQwen21Distill(id) {
     renderLoras(); paintQwen21(); save();
     return;
   }
-  const l = (app.state?.models?.loras || []).find((x) => item.re.test(x.name));
+  const l = (activeModels().loras || []).find((x) => item.re.test(x.name));
   if (!l) {
     // 這台沒裝：選單退回原本那檔，講清楚要放哪裡
     F("qwen21Distill").value = "";
@@ -1144,7 +1263,7 @@ function setQwen21Act(id) {
   if (!id) return;
   const act = QWEN21_ACTS.find((a) => a.id === id);
   if (!act) return;
-  const l = (app.state?.models?.loras || []).find((x) => act.lora.test(x.name));
+  const l = (activeModels().loras || []).find((x) => act.lora.test(x.name));
   if (l) {
     const have = S.loras.find((x) => x.name === l.name);
     if (have) Object.assign(have, { enabled: true, strength: 1 });
@@ -1255,7 +1374,7 @@ function applySwap() {
   if (!swapPick.base || !swapPick.src) return toast("兩張圖都要選：image1 是底圖、image2 是來源", "err");
   if (fam() !== "qwen21") return toast("換人只有 Qwen 2.1 的 bfs LoRA 能用：請先切成 Qwen 2.1 的模型", "err");
   const act = QWEN21_ACTS.find((a) => a.id === (F("swapKind").value === "body" ? "body" : "head"));
-  const l = (app.state?.models?.loras || []).find((x) => act.lora.test(x.name));
+  const l = (activeModels().loras || []).find((x) => act.lora.test(x.name));
   if (!l) return toast(`這台沒有「${act.label}」的 LoRA（${act.file}）：放進 models\\loras\\qwen21 再試`, "err");
   setMode("img2img");
   S.init = { ...swapPick.base };
@@ -1282,7 +1401,7 @@ function paintQwen21() {
   note.hidden = !q;
   for (const id of ["qwen21ActRow", "qwen21CacheRow", "qwen21SideRow"]) F(id).hidden = !q;
   if (!q) return;
-  const have = (d) => (app.state?.models?.loras || []).some((x) => d.re.test(x.name));
+  const have = (d) => (activeModels().loras || []).some((x) => d.re.test(x.name));
   const cur = distillCur();
   const sel = F("qwen21Distill");
   sel.replaceChildren(el("option", { value: "" }, "不使用（25 步、品質優先）"),
@@ -1299,7 +1418,7 @@ function paintQwen21() {
   // 指令範本：只列這台真的裝得到的（換頭／換身／擴圖／去水印／融圖／任轉真／任轉漫）
   const actSel = F("qwen21Act");
   if (actSel) {
-    const acts = QWEN21_ACTS.filter((a) => (app.state?.models?.loras || []).some((x) => a.lora.test(x.name)));
+    const acts = QWEN21_ACTS.filter((a) => (activeModels().loras || []).some((x) => a.lora.test(x.name)));
     actSel.replaceChildren(el("option", { value: "" }, acts.length ? "（選一個動作）" : "（這台沒有換頭／換身／擴圖的 LoRA）"),
       ...acts.map((a) => el("option", { value: a.id }, a.label)));
     actSel.value = "";
@@ -1402,9 +1521,14 @@ function familySwitch() {
 function fillSelect(sel, items, want) {
   const cur = sel.value || want;
   sel.innerHTML = "";
-  for (const it of items) sel.append(el("option", { value: it }, it.replace(/\.safetensors$|\.pth$/, "")));
-  if (items.includes(cur)) sel.value = cur;
-  else if (items.includes(want)) sel.value = want;
+  const vals = [];
+  for (const it of items) {
+    const [v, lbl] = Array.isArray(it) ? it : [it, it.replace(/\.safetensors$|\.pth$/, "")];
+    vals.push(v);
+    sel.append(el("option", { value: v }, lbl));
+  }
+  if (vals.includes(cur)) sel.value = cur;
+  else if (vals.includes(want)) sel.value = want;
 }
 
 function isTurboModel() { return /turbo/i.test(F("model").value || ""); }
@@ -1627,6 +1751,7 @@ export function effectiveMode() {
     return n >= 2 ? "multiref" : "img2img";
   }
   if (f === "anima") return snapEnabled || n >= 2 ? "multiref" : "img2img";
+  if (f === "moss") return snapEnabled ? "multiref" : "img2img"; // MOSS 只有開了角色參考才走多圖
   if (f === "qwen21" || f === "mmimage") return n >= 2 ? "multiref" : "img2img";
   return "img2img";
 }
@@ -1762,6 +1887,8 @@ function familyUI() {
   for (const id of ["ctrlTypeWrap", "ctrlPreWrap", "ctrlInvertRow"]) F(id).hidden = mossCtl;
   F("ctrlMossRow").hidden = !mossCtl;
   F("hiresBox").hidden = mm || fam() === "custom" || !(S.mode === "txt2img" || (S.mode === "img2img" && !multiActive));
+  if (F("steppeBox")) F("steppeBox").hidden = !["anima", "qwen21", "krea2", "moss"].includes(fam()) || !["txt2img", "img2img", "multiref"].includes(S.mode);
+  if (F("artistMixerBox")) F("artistMixerBox").hidden = fam() !== "anima" || !["txt2img", "img2img", "inpaint", "outpaint"].includes(S.mode);
   F("ipMethodRow").hidden = noLllite;
   // 工作流組：寬高只有文生圖照生成頁；遮罩擴張／柔化、放大模型這些都在工作流裡（「工作流參數」改），生成頁這幾塊沒作用就藏起來
   const cw = fam() === "custom";
@@ -2092,7 +2219,7 @@ function renderLoras() {
   loras.hideHoverPreview();
   renderTrig();
   if (!S.loras.length) { paintLoraFold([], null); return box.append(el("div", { class: "muted sm" }, "沒有使用 LoRA")); }
-  const meta = Object.fromEntries((app.state?.models?.loras || []).map((x) => [x.name, x]));
+  const meta = Object.fromEntries((activeModels().loras || []).map((x) => [x.name, x]));
   /** 一顆 LoRA 的兩行卡；i 是它在 S.loras 裡的位置（✕ 要靠它移除） */
   const rowOf = (l, i) => {
     const bad = mismatch(l);
@@ -2162,7 +2289,7 @@ function fillSnippets() {
 
 // 已加入（而且有啟用）的 LoRA 的觸發詞（反推的自動清理也用它判斷有沒有掛 LoRA；漫畫台「用生成頁目前的設定」也帶這個）
 export function triggerWords() {
-  const meta = Object.fromEntries((app.state?.models?.loras || []).map((x) => [x.name, x]));
+  const meta = Object.fromEntries((activeModels().loras || []).map((x) => [x.name, x]));
   const words = [];
   const seen = new Set();
   for (const l of S.loras) if (l.enabled && !mismatch(l)) for (const t of meta[l.name]?.triggers || []) {
@@ -2366,7 +2493,11 @@ export function collectParams() {
       prep: fam() === "qwen21" ? 1024 * 1024 : 0 };
     p.inpaint = { grow: 8, blur: 16, side: +F("ipSide").value, color_match: F("ipColor").checked };
   }
-  if (S.mode === "upscale") p.upscale = { upscaler: F("upModel").value, scale: +F("upScale").value, refine: F("upRefine").checked, denoise: num("upDenoise") };
+  if (S.mode === "upscale") {
+    const upm = F("upModel").value;
+    const isSteppe = upm.startsWith("steppe:");
+    p.upscale = { upscaler: upm, scale: +F("upScale").value, refine: isSteppe ? false : F("upRefine").checked, denoise: num("upDenoise"), ...(isSteppe ? { hff: num("upHff") } : {}) };
+  }
   if (S.mode === "strip") p.strip = { target: F("stripTarget").value, keep: F("stripKeep").value, refine: F("stripRefine").checked,
     refine_denoise: num("stripDenoise"), merge: F("stripMerge").checked, extra: F("stripExtra").value.trim(), tags: F("stripTags").value.trim(),
     engine: F("stripEngine")?.value || "auto" };
@@ -2391,6 +2522,10 @@ export function collectParams() {
     const plan = editPlan({ checked: F("mossEdit").checked, format: F("mossEditFmt").value, loras: S.loras });
     if (plan.edit) p.moss_edit = plan.edit;
   }
+  // 畫師混合器（Anima，26.1208.2 上游）：生成頁有開、畫師清單不是空白才送
+  if (fam() === "anima" && F("amOn")?.checked && F("amChain")?.value.trim()) {
+    p.artist_mixer = { enabled: true, chain: F("amChain").value.trim(), strength: num("amStrength"), combine_mode: "output_avg", fusion_mode: "interpolate" };
+  }
   if (fam() === "moss" && F("mossTe").value === "4b") p.moss_te = "4b";
   if (fam() === "custom") {
     // 工作流組：「工作流參數」面板改過的值（鍵是「節點編號.欄位」，後端最後套上）
@@ -2407,8 +2542,9 @@ export function baseParams() {
     sampler: p.sampler, scheduler: p.scheduler, loras: p.loras, family: fam() };
 }
 
-const FORM_IDS = ["mmRatio", "mmMp", "mmTiled", "mmTe", "mmPe", "prompt", "negative", "width", "height", "autoSize", "denoise", "ipMethod", "ipArea", "ipGrow", "ipBlur", "ipPad", "upModel", "upScale", "upRefine", "upDenoise",
-  "hiresOn", "hiresScale", "hiresDenoise", "hiresUpscaler", "ctrlOn", "ctrlType", "ctrlPre", "ctrlStr", "ctrlEnd", "ctrlInvert", "ctrlMossDepth", "ctrlMossColor", "mossTe", "model", "steps", "cfg", "sampler", "scheduler", "turboLora", "seed", "count", "refPixels",
+const FORM_IDS = ["mmRatio", "mmMp", "mmTiled", "mmTe", "mmPe", "prompt", "negative", "width", "height", "autoSize", "denoise", "ipMethod", "ipArea", "ipGrow", "ipBlur", "ipPad", "upModel", "upScale", "upHff", "upRefine", "upDenoise",
+  "hiresOn", "hiresScale", "hiresDenoise", "hiresUpscaler", "steppeOn", "steppeScale", "steppeHff", "amOn", "amChain", "amStrength",
+  "ctrlOn", "ctrlType", "ctrlPre", "ctrlStr", "ctrlEnd", "ctrlInvert", "ctrlMossDepth", "ctrlMossColor", "mossTe", "model", "steps", "cfg", "sampler", "scheduler", "turboLora", "seed", "count", "refPixels",
   "stripEngine", "stripTarget", "stripKeep", "stripRefine", "stripDenoise", "stripMerge", "stripExtra", "stripTags", "sheetEngine", "sheetReq",
   "opTop", "opBottom", "opLeft", "opRight", "opFeather", "autoDetail", "detailDenoise", "batchLines",
   "ipSide", "ipCtx", "ipColor", "ipShowMask", "qwen21Cache", "qwen21Act",
@@ -2430,7 +2566,7 @@ function applyForm(f) {
   for (const id of FORM_IDS) {
     if (!(id in f)) continue;
     const e = F(id);
-    if (id === "turboLora") speedup.fillTurbo(e, app.state?.models?.turbo_loras, f[id]);
+    if (id === "turboLora") speedup.fillTurbo(e, activeModels().turbo_loras, f[id]);
     else if (e.type === "checkbox") e.checked = !!f[id];
     else if (e.tagName === "SELECT" && f[id] !== "" && f[id] != null && ![...e.options].some((o) => o.value === String(f[id]))) pendingSel[id] = f[id];
     else { e.value = f[id]; delete pendingSel[id]; }
@@ -2472,11 +2608,12 @@ function restore() {
   const d = {
     prompt: "masterpiece, best quality, safe, 1girl, solo, ", width: 1024, height: 1536, autoSize: true, denoise: 0.6,
     ipMethod: "lllite", ipArea: "full", ipGrow: 8, ipBlur: 12, ipPad: 64, ipSoft: 100,
-    ipSide: "1024", ipCtx: 1.25, ipColor: true, ipShowMask: false, qwen21Cache: "auto|default", qwen21Act: "", upScale: "2", upDenoise: 0.3,
+    ipSide: "1024", ipCtx: 1.25, ipColor: true, ipShowMask: false, qwen21Cache: "auto|default", qwen21Act: "", upScale: "2", upHff: 0.9, upDenoise: 0.3,
     fdOn: false, fdMax: "2", fdDenoise: 0.45, longEdge: 1280,
+    steppeOn: false, steppeScale: "2", steppeHff: 0.9, amOn: false, amChain: "", amStrength: 1.0,
     hiresScale: 1.5, hiresDenoise: 0.4, ctrlType: "any", ctrlPre: "canny", ctrlStr: 1, ctrlEnd: 1, ctrlInvert: true, ctrlMossDepth: true, ctrlMossColor: true, mossTe: "9b",
     stripTarget: "female", stripKeep: "all", stripRefine: true, stripDenoise: 0.35, stripMerge: true, stripExtra: "", stripTags: "", sheetReq: "",
-    opTop: 0, opBottom: 0, opLeft: 0, opRight: 0, opFeather: 40, autoDetail: false, detailDenoise: 0.4, batchLines: false,
+    opTop: 0, opBottom: 0, opLeft: 0, opRight: 0, opFeather: 40, autoDetail: false, detailDenoise: 0.4,
     steps: 8, cfg: 1, count: "4", mode: "txt2img",
   };
   applyForm({ ...d, ...store.get("form", {}) });
@@ -2486,7 +2623,7 @@ function restore() {
 // 舊圖、API 送的 turbo_lora: true（＝「用預設的加速 LoRA」）→ 這台電腦上實際有的那一顆：官方的優先，沒有就清單第一顆，都沒有就空白。
 // 2026-11-10 以前寫死 v0.2 的檔名，這台沒有那顆檔時選單默默落回「不使用」
 function defTurbo() {
-  return speedup.defTurbo(app.state?.models?.turbo_loras);
+  return speedup.defTurbo(activeModels().turbo_loras);
 }
 
 export function applyParams(p, withMode = true) {
@@ -2506,7 +2643,7 @@ export function applyParams(p, withMode = true) {
   if (p.model && !modelMissing) F("model").value = p.model;
   // 工作流組做的圖：「工作流參數」面板改過的值也帶回來
   if (p.wf_overrides && (p.model || "").startsWith("wf:")) wfpanel.setOverrides(p.model.slice(3), p.mode || "txt2img", p.wf_overrides);
-  speedup.fillTurbo(F("turboLora"), app.state?.models?.turbo_loras, p.turbo_lora === true ? defTurbo() : p.turbo_lora);
+  speedup.fillTurbo(F("turboLora"), activeModels().turbo_loras, p.turbo_lora === true ? defTurbo() : p.turbo_lora);
   S.family = fam();
   S.loras = (p.loras || []).map((l) => ({ ...l, enabled: true }));
   if (p.hires) { F("hiresOn").checked = !!p.hires.enabled; set("hiresScale", p.hires.scale); set("hiresDenoise", p.hires.denoise); }
@@ -2520,7 +2657,14 @@ export function applyParams(p, withMode = true) {
   }
   if (p.upscale && typeof p.upscale === "object") {
     set("upModel", p.upscale.upscaler); set("upScale", p.upscale.scale); set("upDenoise", p.upscale.denoise);
+    if (p.upscale.hff != null) set("upHff", p.upscale.hff);
     if (p.upscale.refine != null) F("upRefine").checked = !!p.upscale.refine;
+    syncUpscaleUi();
+  }
+  if (p.artist_mixer && typeof p.artist_mixer === "object") {
+    if (F("amOn")) F("amOn").checked = !!p.artist_mixer.enabled;
+    set("amChain", p.artist_mixer.chain);
+    if (p.artist_mixer.strength != null) set("amStrength", p.artist_mixer.strength);
   }
   if (p.ref_pixels) set("refPixels", p.ref_pixels);
   if (p.control && !Array.isArray(p.control) && p.control.enabled) {
@@ -2540,7 +2684,7 @@ export function applyParams(p, withMode = true) {
   if (p.layout?.length) F("layBox").open = true;
   renderLoras(); modelHint();
   for (const o of $$("#page-gen output, #page-taglib output, #capLayer output")) { const inp = o.closest("label, div, section")?.querySelector("input[type=range]"); if (inp) o.textContent = inp.value; }
-  snapEnabled = p.mode === "multiref" && fam() === "anima";
+  snapEnabled = p.mode === "multiref" && SNAP_FAMS.includes(fam());
   snapSettings = { mode: "cs", fidelity: 1, ...p.snapref };
   if (p.mode === "multiref" && p.refs) {
     const list = p.refs.map(r => ({ ...r, name: r.image, role: r.role || "person" }));
@@ -2579,7 +2723,7 @@ function applyLibSet(data) {
     else if (id === "turboLora" && f[id]) warn.push(`加速 LoRA「${f[id]}」不在這台電腦上，改成不使用`);
     if (id === "turboLora") f[id] = ""; else delete f[id];
   }
-  const have = new Set((app.state?.models?.loras || []).map((l) => l.name));
+  const have = new Set((activeModels().loras || []).map((l) => l.name));
   const miss = have.size ? (f.loras || []).filter((l) => !have.has(l.name)).map((l) => l.name.replace(/\.safetensors$/, "")) : [];
   if (miss.length) warn.push(`找不到這些 LoRA：${miss.join("、")}`);
   applyForm(f);
@@ -2671,16 +2815,16 @@ async function generate() {
     F("genBtn").disabled = true;
     try { await app.refreshState(); } finally { F("genBtn").disabled = false; }
   }
-  if (!app.state?.online) return toast("ComfyUI 沒有連線：點狀態列的系統狀態，按「重開 ComfyUI」", "err");
+  const pickedRemote = F("genNodeWrap") && !F("genNodeWrap").hidden && F("genNode")?.value && S.remoteNode?.id === F("genNode").value;
+  if (!app.state?.online && !pickedRemote) return toast("ComfyUI 沒有連線：點狀態列的系統狀態，按「重開 ComfyUI」", "err");
   if (F("genBtn").disabled) return;
   F("genBtn").disabled = true;
   let ok;
-  // 一鍵脫衣、四視圖不用提示詞框，也就不跑 AI 改寫；「每行一句」（批次）也不跑（改寫會把整框換成一段）
-  const batch = F("batchLines").checked && !F("promptBox").hidden;
+  // 一鍵脫衣、四視圖不用提示詞框，也就不跑 AI 改寫
   try {
     // 隨機頁的隨機產生器勾了「每次生成前重抽」：先抽一組套進提示詞，再照常跑 AI 改寫（只在隨機頁按生成時）
-    if (app.page === "taglib" && S.mode !== "strip" && S.mode !== "sheet" && !batch) await wardrobe.beforeGenerate();
-    ok = S.mode === "strip" || S.mode === "sheet" || batch || await pe.beforeGenerate();
+    if (app.page === "taglib" && S.mode !== "strip" && S.mode !== "sheet") await wardrobe.beforeGenerate();
+    ok = S.mode === "strip" || S.mode === "sheet" || await pe.beforeGenerate();
   } finally { F("genBtn").disabled = false; }
   if (!ok) return;
   const p = collectParams();
@@ -2720,7 +2864,7 @@ async function generate() {
   // 檢查改圖引擎對應的模型是否在本機
   if (S.mode === "strip" || S.mode === "sheet") {
     const eng = (S.mode === "strip" ? p.strip?.engine : p.sheet?.engine) || "auto";
-    const fams = app.state?.models?.unet_family || {};
+    const fams = activeModels().unet_family || {};
     const hasQwenTurbo = Object.keys(fams).some((k) => k.split(/[\\/]/).pop() === "qwen_image_2.1_turbo_int8_convrot.safetensors") || fam() === "qwen21";
     const hasMm = Object.values(fams).includes("mmimage");
     const wantMm = eng === "mmimage" || (eng === "auto" && fam() === "mmimage");
@@ -2728,32 +2872,23 @@ async function generate() {
     if (!wantMm && !hasQwenTurbo) return toast(modeName[S.mode] + "選了 Qwen 2.1（qwen_image_2.1_turbo_int8_convrot），模型清單裡找不到（可改選 MiniMax H3 Image）", "err");
   }
   const count = S.mode === "upscale" ? 1 : +F("count").value;
-  // 批次：每一行各送一次（AI 改寫的紀錄只對整框有意義，拿掉）
-  const lines = batch ? p.prompt.split("\n").map((s) => s.trim()).filter(Boolean) : [p.prompt];
-  if (batch && !lines.length) return toast("提示詞是空的", "err");
-  if (lines.length > 50) return toast(`一次最多 50 行（現在 ${lines.length} 行）`, "err");
   const btn = F("genBtn");
   btn.disabled = true;
-  let sent = 0;
   try {
-    for (const line of lines) {
-      const q = batch ? { ...p, prompt: full(line), idea: undefined, pe_prompt: undefined } : { ...p, prompt: full(p.prompt) };
-      // 「送到」下拉在看的節點（顯示中才有值）：沒給＝後端自動分配
-      const nodeWrap = F("genNodeWrap");
-      if (nodeWrap && !nodeWrap.hidden && F("genNode").value) q.node = F("genNode").value;
-      const r = await api("/api/generate", { json: { params: q, count } });
-      for (const j of r.jobs) S.pending.set(j.job, { seed: j.seed, sourceRevision });
-      S.lastSeed = r.jobs[0]?.seed;
-      sent++;
-      renderStrip();
-      if (r.jobs[0]?.skipped_loras?.length && sent === 1) skippedToast(r.jobs[0].skipped_loras);
-      // 開了卻不會生效的設定（後端 ignored_notes）：照樣會畫，但要講
-      if (r.jobs[0]?.notes?.length && sent === 1) toast(r.jobs[0].notes.join("\n"), "err");
-    }
+    const q = { ...p, prompt: full(p.prompt) };
+    // 「送到」下拉在看的節點（顯示中才有值）：沒給＝後端自動分配
+    const nodeWrap = F("genNodeWrap");
+    if (nodeWrap && !nodeWrap.hidden && F("genNode").value) q.node = F("genNode").value;
+    const r = await api("/api/generate", { json: { params: q, count } });
+    for (const j of r.jobs) S.pending.set(j.job, { seed: j.seed, sourceRevision });
+    S.lastSeed = r.jobs[0]?.seed;
+    renderStrip();
+    if (r.jobs[0]?.skipped_loras?.length) skippedToast(r.jobs[0].skipped_loras);
+    // 開了卻不會生效的設定（後端 ignored_notes）：照樣會畫，但要講
+    if (r.jobs[0]?.notes?.length) toast(r.jobs[0].notes.join("\n"), "err");
     promptx.remember(p.prompt, p.model);
-    if (batch) toast(`批次：${lines.length} 句 × ${count} 張，已排進佇列`, "ok");
   } catch (e) {
-    toast((sent ? `批次送到第 ${sent + 1} 句失敗（前面 ${sent} 句已排進佇列）：` : "無法開始生成：") + e.message, "err");
+    toast("無法開始生成：" + e.message, "err");
   } finally {
     btn.disabled = false;
   }
@@ -2832,7 +2967,7 @@ function enableActions(enabled) {
   for (const button of $$("#viewActions button")) button.disabled = !enabled;
   const download = $("#viewActions [data-act=download]");
   download.setAttribute("aria-disabled", String(!enabled));
-  if (enabled && S.current) download.href = `/img/${S.current.id}`;
+  if (enabled && S.current) download.href = galleryImgUrl(S.current.id);
   if (!enabled) {
     download.removeAttribute("href");
     F("viewMoreMenu").hidden = true;
@@ -2854,8 +2989,8 @@ function show(rec) {
   const img = F("viewImg"), vid = F("viewVid"), isVid = isVideo(rec);
   img.classList.toggle("on", !isVid);
   vid.hidden = !isVid;
-  if (isVid) { img.removeAttribute("src"); vid.src = `/img/${rec.id}`; vid.play().catch(() => {}); }
-  else { vid.pause(); vid.removeAttribute("src"); img.src = `/img/${rec.id}`; }
+  if (isVid) { img.removeAttribute("src"); vid.src = galleryImgUrl(rec.id); vid.play().catch(() => {}); }
+  else { vid.pause(); vid.removeAttribute("src"); img.src = galleryImgUrl(rec.id); }
   img.classList.toggle("alpha", rec.mode === "rembg");  // 去背的透明圖墊棋盤格（play.css）
   for (const a of IMAGE_ONLY_ACTS) $$(`#viewActions [data-act="${a}"]`).forEach((b) => (b.hidden = isVid || (a === "strip" && !stripOn())));
   for (const a of VIDEO_ONLY_ACTS) $$(`#viewActions [data-act="${a}"]`).forEach((b) => (b.hidden = !isVid));
@@ -2864,7 +2999,7 @@ function show(rec) {
   F("viewMeta").textContent = `${modeName[rec.mode] || rec.mode}・${rec.width}×${rec.height}・種子 ${rec.seed ?? "-"}` + (ls.length ? `・LoRA：${ls.join("、")}` : "・未用 LoRA") + (rec.gen_seconds != null ? `・花了 ${fmtSecs(rec.gen_seconds)}` : "");
   deck.showImage(rec);
   const dl = $("#viewActions [data-act=download]");
-  dl.href = `/img/${rec.id}`;
+  dl.href = galleryImgUrl(rec.id);
   dl.download = rec.filename;
   paintFavorite(rec);
   $$("#strip img").forEach((i) => i.classList.toggle("sel", +i.dataset.id === rec.id));
@@ -2876,7 +3011,7 @@ export function renderStrip() {
   for (let i = 0; i < S.pending.size; i++) s.append(el("div", { class: "pending" }, "等待中"));
   for (const r of S.results) {
     const cls = [S.current?.id === r.id && "sel", !stripSeen.has(r.id) && "new"].filter(Boolean).join(" ");
-    s.append(el("img", { src: `/thumb/${r.id}`, "data-id": r.id, class: cls, onclick: () => viewsrc.select(r) }));
+    s.append(el("img", { src: galleryThumbUrl(r.id), "data-id": r.id, class: cls, onclick: () => viewsrc.select(r) }));
     stripSeen.add(r.id);
   }
   F("stageStripCount").textContent = `共 ${S.results.length} 張`;
@@ -3075,7 +3210,7 @@ function paintVidModel() {
 async function openVideo(rec) {
   vidRec = rec;
   vidMediaEpoch++; vidMedia = null; F("vidMediaSlots")?.remove();
-  F("vidSrc").src = `/img/${rec.id}`;
+  F("vidSrc").src = galleryImgUrl(rec.id);
   openModal("#vidModal");
   F("vidPrompt").focus();
   vidEng = vidSet = vidAll = null;

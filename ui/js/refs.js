@@ -23,10 +23,11 @@ const TEMPLATES = [
 
 let refs = [], ctx = null, dragFrom = -1;
 export function isMultiFamily(family = ctx?.family?.()) {
-  return family === "anima" || family === "qwen21" || family === "mmimage" || family === "moss" || family === "custom" || !family;
+  return family === "anima" || family === "moss" || family === "qwen21" || family === "mmimage" || family === "custom" || !family;
 }
 export function maxRefs(family = ctx?.family?.()) {
   if (family === "anima") return 8;
+  if (family === "moss") return 4; // SnapRef-Moss：同一個角色 1～4 張
   if (family === "mmimage") return 16;
   // MOSS：TextEncodeMOSSImageEdit 的 images 是 autogrow，但每張都要進文字／視覺編碼器，先限 4 張（含輸入圖）
   if (family === "moss") return 4;
@@ -174,7 +175,7 @@ export function render() {
   const tray = $("#refTray");
   tray.innerHTML = "";
   const snapMode = ctx?.snapMode?.();
-  const cap = maxRefs(), multi = isMultiFamily() && ctx?.family?.() !== "anima";
+  const cap = maxRefs(), multi = isMultiFamily() && !["anima", "moss"].includes(ctx?.family?.());
   refs.forEach((r, i) => {
     if (snapMode) {
       const label = (snapMode === "style" ? "畫風" : "角色") + (i ? " " + (i + 1) : "");

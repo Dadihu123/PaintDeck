@@ -1,11 +1,12 @@
-// 圖庫：翻頁檢視（每頁 10／30／50／100 張）、篩選搜尋、多選批次（收藏、回收區、匯出 zip、比較）、回收區、燈箱（含參數、動作、快捷鍵）、從圖庫挑圖
-import { $, $$, el, api, toast, debounce, openModal, closeModal, modeName, store, copyText, typing, isVideo, IMAGE_ONLY_ACTS, VIDEO_ONLY_ACTS, fmtSecs } from "./util.js";
+// 圖庫：翻頁檢視（每頁 10／30／50／100 張）、篩選搜尋、多選批次（收藏、回收區、匯出 zip、比較、相簿）、回收區、相簿、燈箱（含參數、動作、快捷鍵）、從圖庫挑圖
+import { $, $$, el, api, toast, debounce, openModal, closeModal, modeName, store, copyText, typing, isVideo, IMAGE_ONLY_ACTS, VIDEO_ONLY_ACTS, fmtSecs, galleryImgUrl, galleryThumbUrl } from "./util.js";
 import { app } from "./state.js";
 import { initGalleryImport } from "./gallery-import.js";
 
 let items = [], total = 0, loaded = false, reqSeq = 0;
 let page = 1;                     // 目前第幾頁（從 1 開始）；每頁幾張看 #galPer
-let view = "all";                 // all／fav／trash
+let view = "all";                 // all／fav／trash／albums
+let album = null;                 // view＝albums 時打開的那本相簿（/api/albums 的一筆）；null＝看全部相簿
 let lb = { list: [], i: 0, gal: false };  // gal：從圖庫開的，翻到頭會接著翻上／下一頁
 const sel = new Set();            // 選取的圖庫編號（換頁也留著）
 let selMode = false, lastClicked = null;
@@ -21,6 +22,7 @@ export function init() {
   F("galFilter").onclick = (e) => {
     const b = e.target.closest("button"); if (!b) return;
     view = b.dataset.f;
+    album = null;
     $$("#galFilter button").forEach((x) => x.classList.toggle("on", x === b));
     clearSel();
     reload();
@@ -62,6 +64,7 @@ export function init() {
     reload();
   };
   F("galEmpty").onclick = emptyTrash;
+  initAlbums();
   F("galPrev").onclick = () => goPage(page - 1);
   F("galNext").onclick = () => goPage(page + 1);
 
@@ -119,6 +122,7 @@ function query(offset, limit) {
   const qs = new URLSearchParams({ offset, limit, q: F("galQ").value.trim(), sort: F("galSort").value });
   if (view === "fav") qs.set("fav", 1);
   if (view === "trash") qs.set("trash", 1);
+  if (view === "albums" && album) qs.set("album", album.id);
   for (const [k, id] of [["mode", "galMode"], ["family", "galFamily"], ["model", "galModel"], ["lora", "galLora"]]) if (F(id).value) qs.set(k, F(id).value);
   if (from) qs.set("from", from);
   if (to) qs.set("to", to);
@@ -169,10 +173,16 @@ async function reload() {
   loaded = true;
   clearSel();  // 篩選換了，看不到的圖不能還留在選取裡（不然按 Delete 會刪到看不見的）
   F("galTrashBar").hidden = view !== "trash";
+  F("galAlbumsBar").hidden = !(view === "albums" && !album);
+  F("galAlbumBar").hidden = !(view === "albums" && album);
+  F("selUnalbum").hidden = !(view === "albums" && album);
   F("selNormal").hidden = view === "trash";
   F("selTrash").hidden = view !== "trash";
   F("galFiltN").textContent = activeFilters() ? ` ${activeFilters()}` : "";
   loadFacets();
+  if (view === "albums" && !album) return renderAlbums();
+  F("galGrid").classList.add("gallery");
+  F("galGrid").classList.remove("album-grid");
   await loadPage(1);
 }
 
@@ -212,7 +222,8 @@ async function loadPage(p, keep = false) {
 // 上排：共幾張、第幾頁；下排：頁碼（第一頁、最後一頁、目前附近幾頁）＋跳到第幾頁
 function renderPager() {
   const n = pages();
-  F("galTotal").textContent = view === "trash" ? `回收區 ${total} 張` : `共 ${total} 張`;
+  F("galTotal").textContent = view === "trash" ? `回收區 ${total} 張` : album ? `相簿 ${total} 張` : `共 ${total} 張`;
+  if (album) F("albumCount").textContent = `${total} 張`;
   F("galPageInfo").textContent = `${page} / ${n} 頁`;
   F("galPageMini").hidden = n <= 1;
   F("galPrev").disabled = page <= 1;
@@ -239,6 +250,7 @@ function renderPager() {
 
 function emptyState() {
   if (view === "trash") return el("div", { class: "empty-state" }, "回收區是空的。");
+  if (album && !(F("galQ").value || activeFilters())) return el("div", { class: "empty-state" }, "這本相簿還沒有圖。到「全部」多選圖片，按「加入相簿…」。");
   if (F("galQ").value || activeFilters()) return el("div", { class: "empty-state" }, "沒有符合條件的圖。", el("button", { class: "btn sm", onclick: () => F("galClearF").click() }, "清除篩選"));
   if (view === "fav") return el("div", { class: "empty-state" }, "還沒有收藏的圖。滑鼠移到圖上，點右上角的 ☆；或打開大圖按 F。");
   return el("div", { class: "empty-state" }, "還沒有圖片。到「生成」分頁畫第一張吧。", el("button", { class: "btn sm primary", onclick: () => app.showPage("gen") }, "去生成"));
@@ -247,7 +259,7 @@ function emptyState() {
 function tile(rec) {
   const t = el("div", { class: "g" + (sel.has(rec.id) ? " selected" : "") + (rec.missing ? " missing" : ""), "data-id": rec.id, tabindex: 0,
     role: "button", "aria-label": (rec.idea || rec.prompt || "圖片").slice(0, 80), "data-i18n-keep": rec.idea || rec.prompt ? "aria-label" : undefined },
-    el("img", { src: `/thumb/${rec.id}`, loading: "lazy", alt: "", width: rec.width, height: rec.height,
+    el("img", { src: galleryThumbUrl(rec.id), loading: "lazy", alt: "", width: rec.width, height: rec.height,
       onerror: (e) => { e.target.closest(".g").classList.add("missing"); e.target.removeAttribute("src"); } }),
     el("span", { class: "check", "aria-hidden": "true" }, "✓"),
     view === "trash" ? null : el("button", { type: "button", class: "fav",
@@ -360,6 +372,17 @@ async function batch(act) {
   const ids = [...sel];
   if (!ids.length) return;
   if (act === "compare") return openCompare(ids);
+  if (act === "album") return pickAlbum(ids);
+  if (act === "unalbum") {
+    if (!album) return;
+    try {
+      const r = await api(`/api/albums/${album.id}`, { json: { remove: ids } });
+      toast(`已從「${album.name}」拿出 ${r.removed} 張（圖還在圖庫）`, "ok");
+      removeTiles(ids);
+      clearSel();
+    } catch (e) { toast(`移出相簿失敗：${e.message}`, "err"); }
+    return;
+  }
   if (act === "zip") return exportZip(ids);
   if (act === "multiref") {
     const [gen, refs] = await Promise.all([import("./gen.js"), import("./refs.js")]);
@@ -386,6 +409,131 @@ async function batch(act) {
     clearSel();
     loadFacets();
   } catch (e) { toast(`${label}失敗：${e.message}`, "err"); }
+}
+
+// ---------------------------------------------------------------- 相簿
+function initAlbums() {
+  F("albumNew").onclick = async () => {
+    const name = prompt("新相簿的名字：")?.trim();
+    if (!name) return;
+    try {
+      const r = await api("/api/albums", { json: { name } });
+      toast(r.existed ? `已經有「${name}」這本了` : `已建立相簿「${name}」`, "ok");
+      renderAlbums();
+    } catch (e) { toast(`建立相簿失敗：${e.message}`, "err"); }
+  };
+  F("albumBack").onclick = () => { album = null; reload(); };
+  F("albumRename").onclick = async () => {
+    if (!album) return;
+    const name = prompt("相簿改名：", album.name)?.trim();
+    if (!name || name === album.name) return;
+    try {
+      const r = await api(`/api/albums/${album.id}`, { json: { name } });
+      album = r.album;
+      F("albumName").textContent = album.name;
+      toast("已改名", "ok");
+    } catch (e) { toast(`改名失敗：${e.message}`, "err"); }
+  };
+  F("albumUnlink").onclick = () => deleteAlbum(false);
+  F("albumNuke").onclick = () => deleteAlbum(true);
+  F("albumPickCreate").onclick = () => {
+    const name = F("albumPickNew").value.trim();
+    if (!name) return F("albumPickNew").focus();
+    addToAlbum({ name });
+  };
+  F("albumPickNew").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); F("albumPickCreate").click(); } });
+}
+
+/** 打開一本相簿（a 是 /api/albums 的一筆） */
+function openAlbum(a) {
+  album = a;
+  F("albumName").textContent = a.name;
+  F("albumCount").textContent = `${a.count} 張`;
+  reload();
+}
+
+async function renderAlbums() {
+  const my = ++reqSeq;
+  const grid = F("galGrid");
+  grid.classList.remove("gallery");
+  grid.classList.add("album-grid");
+  items = []; total = 0; page = 1;
+  F("galPager").hidden = true;
+  F("galPageMini").hidden = true;
+  grid.replaceChildren(el("div", { class: "empty-state" }, el("span", { class: "spinner" }), "載入中…"));
+  try {
+    const { albums } = await api("/api/albums");
+    if (my !== reqSeq) return;
+    F("galTotal").textContent = `相簿 ${albums.length} 本`;
+    if (!albums.length) {
+      grid.replaceChildren(el("div", { class: "empty-state" }, "還沒有相簿。按上面的「＋ 新相簿」，或多選圖片按「加入相簿…」。"));
+      return;
+    }
+    grid.replaceChildren(...albums.map((a) => el("button", { class: "album-card", type: "button", "data-album": a.id, onclick: () => openAlbum(a) },
+      a.cover ? el("img", { class: "cover", src: galleryThumbUrl(a.cover), loading: "lazy", alt: "" }) : el("span", { class: "cover none" }, "空的"),
+      el("b", { translate: "no", title: a.name }, a.name),
+      el("span", { class: "n" }, `${a.count} 張`))));
+  } catch (e) {
+    if (my !== reqSeq) return;
+    grid.replaceChildren(el("div", { class: "empty-state err" }, "相簿載入失敗：" + e.message, el("button", { class: "btn sm", onclick: renderAlbums }, "重試")));
+  }
+}
+
+async function deleteAlbum(withImages) {
+  if (!album) return;
+  const a = album;
+  const msg = withImages
+    ? `一鍵刪除相簿「${a.name}」？\n裡面的 ${total} 張圖會一起移到回收區（也在別本相簿的圖一樣會移走）。\n之後還能從「回收區」還原。`
+    : `刪除相簿「${a.name}」？\n只拆掉這個分組，圖都留在圖庫。`;
+  if (!confirm(msg)) return;
+  try {
+    // 先記下裡面有哪些圖：丟回收區之後，生成頁的幻燈片匣也要拿掉
+    const ids = withImages ? (await api(`/api/albums/${a.id}`)).ids : [];
+    const r = await api(`/api/albums/${a.id}?images=${withImages ? "trash" : "keep"}`, { method: "DELETE" });
+    if (withImages && r.trashed) {
+      const bad = new Set(r.failed || []);
+      (await import("./gen.js")).forget(ids.filter((id) => !bad.has(id)));
+    }
+    if (!r.album_deleted) {
+      toast(`有 ${r.failed?.length || 0} 張移不進回收區，相簿先留著：${r.error || ""}`, "err");
+      return reload();
+    }
+    toast(withImages ? `已刪除相簿「${a.name}」，${r.trashed} 張移到回收區` : `已刪除相簿「${a.name}」（圖留在圖庫）`, "ok");
+    album = null;
+    reload();
+  } catch (e) { toast(`刪除相簿失敗：${e.message}`, "err"); }
+}
+
+let pickIds = [];
+/** 多選的圖要放進哪本相簿 */
+async function pickAlbum(ids) {
+  pickIds = ids;
+  F("albumPickTitle").textContent = `把 ${ids.length} 張加入相簿`;
+  F("albumPickNew").value = "";
+  const list = F("albumPickList");
+  list.replaceChildren(el("div", { class: "muted sm" }, "載入中…"));
+  openModal("#albumPickModal");
+  try {
+    const { albums } = await api("/api/albums");
+    list.replaceChildren(...(albums.length
+      ? albums.map((a) => el("button", { class: "akey sm", type: "button", onclick: () => addToAlbum({ id: a.id }) },
+        el("span", { translate: "no" }, a.name), el("span", { class: "muted" }, `${a.count} 張`)))
+      : [el("div", { class: "muted sm" }, "還沒有相簿：在下面輸入名字開一本新的。")]));
+    (albums.length ? list.querySelector("button") : F("albumPickNew")).focus();
+  } catch (e) { list.replaceChildren(el("div", { class: "err sm" }, "相簿載入失敗：" + e.message)); }
+}
+
+async function addToAlbum({ id, name }) {
+  const ids = pickIds;
+  try {
+    const r = id
+      ? await api(`/api/albums/${id}`, { json: { add: ids } })
+      : await api("/api/albums", { json: { name, ids } });
+    closeModal("#albumPickModal");
+    const dup = ids.length - r.added;
+    toast(`已加入「${r.album.name}」${r.added} 張` + (dup ? `（${dup} 張本來就在裡面）` : ""), "ok");
+    clearSel();
+  } catch (e) { toast(`加入相簿失敗：${e.message}`, "err"); }
 }
 
 // 拿掉之後重新抓這一頁，後面的圖往前補滿
@@ -592,14 +740,14 @@ async function renderLb() {
   const vid = isVideo(rec);
   F("lbImg").hidden = vid;
   F("lbVid").hidden = !vid;
-  if (vid) { F("lbImg").removeAttribute("src"); F("lbVid").src = `/img/${rec.id}`; F("lbVid").play().catch(() => {}); }
-  else { F("lbVid").pause(); F("lbVid").removeAttribute("src"); F("lbImg").src = `/img/${rec.id}`; lbZoomReset(); }
+  if (vid) { F("lbImg").removeAttribute("src"); F("lbVid").src = galleryImgUrl(rec.id); F("lbVid").play().catch(() => {}); }
+  else { F("lbVid").pause(); F("lbVid").removeAttribute("src"); F("lbImg").src = galleryImgUrl(rec.id); lbZoomReset(); }
   F("lbImg").classList.toggle("alpha", rec.mode === "rembg");  // 去背的透明圖墊棋盤格（play.css）
   for (const a of IMAGE_ONLY_ACTS) $$(`#lbActions [data-act="${a}"]`).forEach((b) => (b.hidden = vid));
   for (const a of VIDEO_ONLY_ACTS) $$(`#lbActions [data-act="${a}"]`).forEach((b) => (b.hidden = !vid));
   const pos = lb.gal && lb.list === items ? `　${(page - 1) * per() + lb.i + 1} / ${total}` : lb.list.length > 1 ? `　${lb.i + 1} / ${lb.list.length}` : "";
   F("lbTitle").textContent = `${modeName[rec.mode] || rec.mode || ""}・${rec.width}×${rec.height}` + pos;
-  $$("#lightbox [data-act=download]").forEach((dl) => { dl.href = `/img/${rec.id}`; dl.download = rec.filename; });
+  $$("#lightbox [data-act=download]").forEach((dl) => { dl.href = galleryImgUrl(rec.id); dl.download = rec.filename; });
   $("#lbActions [data-act=fav]").textContent = rec.fav ? "★ 已收藏" : "☆ 收藏";
   const m = F("lbMeta");
   m.innerHTML = "載入中…";
@@ -667,8 +815,8 @@ export function openCompare(ids) {
 
 async function loadCmp() {
   F("cmpA").onload = drawCmp;
-  F("cmpA").src = `/img/${cmp.a}`;
-  F("cmpB").src = `/img/${cmp.b}`;
+  F("cmpA").src = galleryImgUrl(cmp.a);
+  F("cmpB").src = galleryImgUrl(cmp.b);
   drawCmp();
   const box = F("cmpDiff");
   box.textContent = "比對參數中…";
@@ -714,7 +862,7 @@ export async function pickFromGallery(cb, { video = false, title = "" } = {}) {
     if (vid ? !video : video === "only") continue;
     n++;
     g.append(el("div", { class: "g" + (rec.missing ? " missing" : "") + (vid ? " vid" : ""), onclick: () => { if (rec.missing) return toast("這張的檔案不見了", "err"); closeModal("#galPicker"); cb(rec); } },
-      el("img", { src: `/thumb/${rec.id}`, loading: "lazy", alt: "" }), el("span", { class: "miss-tag" }, "檔案不見了")));
+      el("img", { src: galleryThumbUrl(rec.id), loading: "lazy", alt: "" }), el("span", { class: "miss-tag" }, "檔案不見了")));
   }
   if (!n) g.textContent = video === "only" ? "圖庫裡還沒有影片" : "圖庫是空的";
 }

@@ -73,6 +73,7 @@ function load(initial = {}) {
     },
   };
   const code = [
+    line('const activeModels ='),
     line('const fam ='),
     line('const isFastSdxl ='),
     'const store = { get: () => ({}) };  // listed() 只用來查別名，測試不需要',

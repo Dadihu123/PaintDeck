@@ -110,6 +110,10 @@ pub fn defaults() -> Map<String, Value> {
     // 每個模型自己的預設參數：{"<模型檔名>": {steps, cfg, sampler, scheduler, width, height, hires, denoise, turbo_lora}}
     // 切到這個模型時走這套；沒有的模型照家族預設（api_models::defaults_set 寫入，白名單欄位）
     m.insert("model_defaults".into(), json!({}));
+    // 信任外部 MCP agent：本機不花錢、非刪除的操作不用每次帶 confirm:true（花錢與刪除仍必問）
+    m.insert("mcp_trust_local".into(), json!(false));
+    // 生圖助手預設免逐次確認的本機操作類別（例如 ["local_ops"]；花錢與刪除仍永遠逐次確認）
+    m.insert("agent_auto_allow".into(), json!([]));
     m.extend(pe_defaults());
     m
 }

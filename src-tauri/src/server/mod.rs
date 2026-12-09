@@ -29,6 +29,7 @@ mod api_play;
 mod api_refmod;
 mod api_wardrobe;
 mod api_booru;
+mod api_plugins;
 mod api_posewear;
 mod api_pwproxy;
 mod api_runninghub;
@@ -59,7 +60,7 @@ use crate::tags::TagIndex;
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, FromRequest, Request, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -224,6 +225,91 @@ pub async fn file_response(path: PathBuf, cache: Option<&'static str>) -> ApiRes
     Ok(r)
 }
 
+/// 依檔案長度與修改時間算 ETag，讓本機靜態圖／縮圖配合 Cache-Control: no-cache 做 304 驗證
+fn file_etag(metadata: &std::fs::Metadata) -> Option<HeaderValue> {
+    let mtime = metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    HeaderValue::from_str(&format!("\"{:x}-{:x}\"", metadata.len(), mtime)).ok()
+}
+
+fn etag_matches(req_headers: &HeaderMap, etag: &str) -> bool {
+    req_headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| {
+            v.split(',')
+                .map(str::trim)
+                .any(|cand| cand == "*" || cand == etag || cand.strip_prefix("W/") == Some(etag))
+        })
+        .unwrap_or(false)
+}
+
+/// 串流回應並帶 ETag（If-None-Match 命中回 304）；適合圖庫原圖與縮圖，避免重裝後命中 WebView2 舊快取
+pub async fn file_response_checked(
+    path: PathBuf,
+    req_headers: &HeaderMap,
+    cache: Option<&'static str>,
+) -> ApiResult {
+    let file = tokio::fs::File::open(&path)
+        .await
+        .map_err(|_| not_found("找不到"))?;
+    let metadata = file.metadata().await.map_err(|_| not_found("找不到"))?;
+    if !metadata.is_file() {
+        return Err(not_found("找不到"));
+    }
+    let etag = file_etag(&metadata);
+    if let Some(tag) = etag.as_ref().and_then(|v| v.to_str().ok()) {
+        if etag_matches(req_headers, tag) {
+            let mut r = StatusCode::NOT_MODIFIED.into_response();
+            if let Some(v) = etag {
+                r.headers_mut().insert(header::ETAG, v);
+            }
+            if let Some(c) = cache {
+                r.headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static(c));
+            }
+            return Ok(r);
+        }
+    }
+    let len = metadata.len();
+    let mime = match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_lowercase)
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("json") => "application/json",
+        Some("mp4") => "video/mp4",
+        Some("webm") => "video/webm",
+        _ => "application/octet-stream",
+    };
+    let stream = ReaderStream::with_capacity(file.take(len), 64 * 1024);
+    let mut r = (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static(mime)),
+            (header::CONTENT_LENGTH, HeaderValue::from(len)),
+        ],
+        axum::body::Body::from_stream(stream),
+    )
+        .into_response();
+    if let Some(v) = etag {
+        r.headers_mut().insert(header::ETAG, v);
+    }
+    if let Some(c) = cache {
+        r.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(c));
+    }
+    Ok(r)
+}
+
 // ---------------------------------------------------------------- 網頁與即時事件
 /// 網頁的 JS／CSS 網址前綴：每次程式啟動都不同（/static-<啟動時間>）。
 /// WebView2 會留著舊版的 JS 模組不重新驗證（2026-10-10 實測：更新後畫面是新的、deck.js 還是舊的），換網址就一定拿到新檔
@@ -237,6 +323,16 @@ pub fn versioned_html(html: &str) -> String {
     html.replace("\"/static/", &format!("\"{}/", static_prefix()))
 }
 
+/// 在 index.html 的 </head> 前注入資料庫世代碼，供前端 /img、/thumb 網址自動避開重裝殘留的 WebView2 快取
+pub fn with_db_epoch(html: &str, epoch: &str) -> String {
+    let tag = format!("<meta name=\"anima-db-epoch\" content=\"{epoch}\">\n</head>");
+    if html.contains("</head>") {
+        html.replacen("</head>", &tag, 1)
+    } else {
+        format!("<meta name=\"anima-db-epoch\" content=\"{epoch}\">{html}")
+    }
+}
+
 async fn index(State(app): State<Shared>) -> ApiResult {
     let html = tokio::fs::read_to_string(app.paths.web.join("index.html"))
         .await
@@ -246,7 +342,7 @@ async fn index(State(app): State<Shared>) -> ApiResult {
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
             (header::CACHE_CONTROL, "no-store"),
         ],
-        versioned_html(&html),
+        with_db_epoch(&versioned_html(&html), app.db.epoch()),
     )
         .into_response())
 }
@@ -488,6 +584,13 @@ pub fn router(app: Shared) -> Router {
                 .delete(api_gallery::image_delete),
         )
         .route("/api/images/batch", post(api_gallery::images_batch))
+        .route("/api/albums", get(api_gallery::albums).post(api_gallery::album_create))
+        .route(
+            "/api/albums/{id}",
+            get(api_gallery::album_info)
+                .post(api_gallery::album_update)
+                .delete(api_gallery::album_delete),
+        )
         .route("/api/trash/empty", post(api_gallery::trash_empty))
         .route("/api/export", post(api_gallery::export_zip))
         .route("/img/{id}", get(api_gallery::img))
@@ -545,6 +648,9 @@ pub fn router(app: Shared) -> Router {
         .route("/api/booru/status", get(api_booru::status))
         .route("/api/booru/install", post(api_booru::install))
         .route("/api/booru/x/{*rest}", get(api_booru::forward).post(api_booru::forward))
+        // 選用 ComfyUI 外掛：ComfyUI-Steppe（一步潛空間放大）與 Anima-Artist-Mixer（多畫師融合）
+        .route("/api/plugins/status", get(api_plugins::status))
+        .route("/api/plugins/{kind}/install", post(api_plugins::install))
         .route("/api/runninghub", get(api_runninghub::get))
         .route("/api/runninghub/config", post(api_runninghub::config))
         .route("/api/runninghub/test", post(api_runninghub::test))
@@ -578,6 +684,9 @@ pub fn router(app: Shared) -> Router {
         .route("/api/hub/rh_run", post(api_hub::rh_run))
         .route("/api/hub/rh_stop", post(api_hub::rh_stop))
         .route("/api/downloads", get(api_misc::downloads))
+        .route("/api/downloads/cancel", post(api_misc::download_cancel))
+        .route("/api/downloads/retry", post(api_misc::download_retry))
+        .route("/api/downloads/clear", post(api_misc::downloads_clear))
         // AI 改寫提示詞
         .route("/api/pe/rewrite", post(api_pe::rewrite))
         .route("/api/pe/cancel", post(api_pe::cancel))
@@ -671,6 +780,8 @@ pub fn router(app: Shared) -> Router {
         .route("/api/llm/routes", post(api_llm::routes_save))
         .route("/api/nodes", get(api_nodes::overview).post(api_nodes::save))
         .route("/api/nodes/test", post(api_nodes::test))
+        .route("/api/nodes/{id}/reconnect", post(api_nodes::reconnect))
+        .route("/api/nodes/{id}/models", get(api_nodes::node_models))
         // H3 影片台（導演頁的「H3 影片」分頁）
         .route("/api/tela/info", get(api_tela::info))
         .route("/api/tela/render", post(api_tela::render))

@@ -8,6 +8,21 @@ const pickSel = new Set();   // 多選時勾了哪些（l.name）
 // 卡片／列表兩種排法（2026-11-17 網友：「或者是列表化选择」）：LoRA 庫和挑選視窗各記各的
 const view = { page: store.get("lora_view", "grid"), pick: store.get("lora_pick_view", "grid") };
 const PAGE = 60;
+// 排序（2026-12-08 網友：「本地 lora 排序沒有按新下載排序」）：fav＝收藏優先再照名稱（原本的）、new＝最新下載（檔案放進來的時間，後端 added）、name＝名稱
+let sortBy = ["fav", "new", "name"].includes(store.get("lora_sort", "fav")) ? store.get("lora_sort", "fav") : "fav";
+const byName = (a, b) => (a.title || a.name).localeCompare(b.title || b.name);
+export function sortLoras(arr, how = sortBy) {
+  const out = arr.slice();
+  if (how === "new") return out.sort((a, b) => (b.added || 0) - (a.added || 0) || byName(a, b));
+  if (how === "name") return out.sort(byName);
+  return out.sort((a, b) => (b.fav ? 1 : 0) - (a.fav ? 1 : 0) || byName(a, b));
+}
+function setSort(how) {
+  sortBy = how;
+  store.set("lora_sort", how);
+  for (const id of ["#loraSort", "#lpSort"]) $(id).value = how;
+  list = sortLoras(list);
+}
 const KIND_ZH = { style: "畫風", character: "角色", clothing: "服裝", concept: "概念", pose: "姿勢", detail: "細節", lighting: "光影", other: "其他" };
 const KINDS = Object.entries(KIND_ZH);
 
@@ -61,6 +76,10 @@ export function init() {
   $("#loraLearn").onclick = () => $("#assistBtn").click();
   $("#lpQ").oninput = debounce(() => { pickShown = 0; renderPicker(); }, 150);
   $("#loraRefresh").onclick = async () => { await app.refreshState(); toast("已重新整理", "ok"); };
+  for (const id of ["#loraSort", "#lpSort"]) {
+    $(id).value = sortBy;
+    $(id).onchange = (e) => { setSort(e.target.value); renderPage(true); if ($("#loraPicker")?.hidden === false) { pickShown = 0; renderPicker(); } };
+  }
   $("#loraView").onclick = () => { view.page = view.page === "list" ? "grid" : "list"; store.set("lora_view", view.page); renderPage(true); };
   $("#loraTidyNames").onclick = () => tidyTitleNames();
   $("#lpAdd").onclick = () => {
@@ -84,7 +103,7 @@ function syncViewBtn(btn, mode, box) {
 }
 
 export function onState(st) {
-  list = (st.models?.loras || []).slice().sort((a, b) => (b.fav ? 1 : 0) - (a.fav ? 1 : 0) || (a.title || a.name).localeCompare(b.title || b.name));
+  list = sortLoras(st.models?.loras || []);
   siblings = siblingCount();          // 先算好「同連結有幾個檔案」，卡片才會知道要不要補版本小標
   if (app.page === "loras") { fillFilters(); renderPage(true); }
   if ($("#loraPicker")?.hidden === false) { pickShown = 0; renderPicker(); }
@@ -1078,6 +1097,13 @@ function paintPickFoot() {
   $("#lpAdd").disabled = !pickSel.size;
 }
 
+const activeLoraList = () => {
+  if (app.remoteModels?.loras && app.page === "gen") {
+    return sortLoras(app.remoteModels.loras);
+  }
+  return list;
+};
+
 function renderPicker() {
   const q = $("#lpQ").value.trim();
   const g = $("#lpGrid");
@@ -1086,12 +1112,15 @@ function renderPicker() {
   const asList = view.pick === "list";
   const hint = turboHint(pickFam, q);
   if (hint) g.append(el("div", { class: "empty-span muted pad" }, hint));
-  const fits = (x) => !pickFam || (typeof pickFam === "function" ? pickFam(x) : (x.family || "anima") === pickFam);
-  const usable = pickAll ? list : list.filter(fits);
+  const pool = activeLoraList();
+  const fits = (x) => !pickFam || (typeof pickFam === "function" ? pickFam(x) : (x.family || "anima") === pickFam || (!!app.remoteModels && app.page === "gen" && x.family === "other"));
+  const usable = pickAll ? pool : pool.filter(fits);
   if (!usable.length) {
-    const issue = !list.length && loraListIssue();
+    const issue = !pool.length && !(app.remoteModels && app.page === "gen") && loraListIssue();
     g.append(el("div", { class: "empty-span muted pad" },
-      issue || "還沒有這個模型能用的 LoRA。到「Civitai」分頁搜尋下載（記得選對基底模型）。",
+      issue || (app.remoteModels && app.page === "gen"
+        ? "這台遠端 ComfyUI 上沒有符合這個模型家族的 LoRA。"
+        : "還沒有這個模型能用的 LoRA。到「Civitai」分頁搜尋下載（記得選對基底模型）。"),
       issue && app.state ? el("button", { class: "akey sm", type: "button", onclick: () => app.refreshState() }, "重新整理清單") : null));
   }
   const matches = usable.filter((x) => match(x, q));

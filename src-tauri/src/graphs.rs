@@ -658,6 +658,34 @@ fn is_distill_lora(name: &str) -> bool {
     .any(|k| n.contains(k))
 }
 
+/// MOSS 角色參考轉接器 SnapRef-Moss PRE1（社群 Apache-2.0，繪匣附帶節點 resources\extras\ComfyUI-SnapRef-Moss；
+/// 2026-12-08 實測 MOSS Base int8 也能用）。走多圖參考模式，跟 Anima 的 SnapRefSimple 共用 refs／snapref 欄位
+pub const SNAPREF_MOSS_ADAPTER: &str = "snapref_moss_v1_pre1_fp8.safetensors";
+pub const SNAPREF_MOSS_MAX: usize = 4;
+
+/// 多圖參考＋MOSS：refs 前 4 張（strength＝各張權重 0～2）、snapref.fidelity（0～1）、snapref.adapter；
+/// 不是這種情況或沒圖＝None
+fn moss_snapref(p: &Value) -> Option<Value> {
+    if s(p.get("mode"), "") != "multiref" {
+        return None;
+    }
+    let refs: Vec<(&str, f64)> = p.get("refs")?.as_array()?.iter()
+        .filter_map(|r| r["image"].as_str().filter(|x| !x.is_empty() && *x != "none").map(|x| (x, f(r.get("strength"), 1.0).clamp(0.0, 2.0))))
+        .take(SNAPREF_MOSS_MAX)
+        .collect();
+    if refs.is_empty() {
+        return None;
+    }
+    let cfg = &p["snapref"];
+    let mut kw = json!({"adapter": s(cfg.get("adapter"), SNAPREF_MOSS_ADAPTER), "strength": f(cfg.get("strength"), 1.0).clamp(0.0, 2.0),
+                        "fidelity": f(cfg.get("fidelity"), 1.0).clamp(0.0, 1.0)});
+    for (i, (img, w)) in refs.into_iter().enumerate() {
+        kw[format!("reference_{}", i + 1)] = json!(img);
+        kw[format!("weight_{}", i + 1)] = json!(w);
+    }
+    Some(kw)
+}
+
 fn model_chain(g: &mut Graph, p: &Value, lll: Vec<Lllite>) -> Ref {
     let model_name = s(p.get("model"), "");
     if g.sdxl() {
@@ -722,6 +750,41 @@ fn model_chain(g: &mut Graph, p: &Value, lll: Vec<Lllite>) -> Ref {
             }
         }
     }
+    // 畫師混合器（Anima，2026-12-08 上游）：接在 LoRA 之後、取樣設定之前，跟 SnapRef 同一個位置慣例。
+    // clip 走 AnimaArtistPack 產出 artist_pack，再套到模型上（combine／fusion 照工作流預設）。
+    if g.family == "anima" {
+        if let Some(am) = p
+            .get("artist_mixer")
+            .filter(|v| v.is_object() && truthy(v.get("enabled")))
+        {
+            let chain = s(am.get("chain"), "");
+            if !chain.trim().is_empty() {
+                let base_prompt = s(p.get("prompt"), "");
+                let clip = g.clip();
+                let pack = g.add(
+                    "AnimaArtistPack",
+                    json!({
+                        "clip": clip,
+                        "artist_chain": chain,
+                        "base_prompt": base_prompt,
+                    }),
+                );
+                m = g.add(
+                    "AnimaArtistCrossAttn",
+                    json!({
+                        "model": m,
+                        "artist_pack": pack,
+                        "combine_mode": s(am.get("combine_mode"), "output_avg"),
+                        "fusion_mode": s(am.get("fusion_mode"), "interpolate"),
+                        "strength": f(am.get("strength"), 1.0),
+                        "enabled": true,
+                        "apply_to_uncond": truthy(am.get("apply_to_uncond")),
+                        "uncond_strength": f(am.get("uncond_strength"), 1.0),
+                    }),
+                );
+            }
+        }
+    }
     // 姿勢參考圖（Qwen 2.1）：3D 人偶的深度圖＋骨架，各接一個 Fun ControlNet。
     // 2026-10-10 實測：強度各 0.55、只管前 80% 步數，第一人稱和身體貼合明顯變好（報告\Qwen-Image-2.1-Turbo資料_20261010.md）
     if g.family == "qwen21" {
@@ -750,6 +813,12 @@ fn model_chain(g: &mut Graph, p: &Value, lll: Vec<Lllite>) -> Ref {
         }
     }
     if g.moss() {
+        // SnapRef 接在 LoRA 後、取樣設定前（2026-12-08 實測的接法）
+        if let Some(mut kw) = moss_snapref(p) {
+            kw["model"] = m;
+            kw["vae"] = g.vae();
+            m = g.add("SnapRefMoss", kw);
+        }
         // 原生 MOSS 的時間步倍率是 1：不能用 ModelSamplingSD3（它固定乘 1000，2026-10-17 實測整張變雜訊），AuraFlow 這個是倍率 1
         m = g.add("ModelSamplingAuraFlow", json!({"model": m, "shift": MOSS_SHIFT}));
         // 官方：負面那一路跳過第 22 層（CFG 1 時沒有負面那一路，不用接）
@@ -1488,6 +1557,23 @@ pub fn resolve_snapref(p: &mut Map<String, Value>, options: &Value) -> R<()> {
     Ok(())
 }
 
+/// MOSS 多圖參考送出前：節點、權重要裝好；沒指定權重用第一個 snapref_moss 權重
+pub fn resolve_moss_snapref(p: &mut Map<String, Value>, options: &Value) -> R<()> {
+    if options["installed"] != true {
+        return err("ComfyUI 沒有 SnapRef-Moss 節點：重開繪匣會自動放進 custom_nodes，再重開 ComfyUI");
+    }
+    let adapters = options["adapters"].as_array().filter(|a| !a.is_empty())
+        .ok_or_else(|| GraphError(format!("沒有 SnapRef-Moss 權重：到「安裝與修復」補下載 MOSS（或手動放 {SNAPREF_MOSS_ADAPTER} 到 models\\snapref_moss）")))?;
+    let cfg = p.entry("snapref").or_insert_with(|| json!({})).as_object_mut()
+        .ok_or_else(|| GraphError("snapref 必須是物件".into()))?;
+    cfg.remove("mode");
+    let adapter = cfg.entry("adapter").or_insert_with(|| adapters[0].clone());
+    if !adapters.contains(adapter) {
+        return err(format!("找不到指定的 SnapRef-Moss 權重：{adapter}"));
+    }
+    Ok(())
+}
+
 fn snap_number(value: Option<&Value>, max: f64, label: &str) -> R<f64> {
     match value {
         None => Ok(1.0),
@@ -1884,11 +1970,22 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
             let samples = sample(&mut g, &model, &pos, &neg, &lat, p, seed, 1.0, None, (w, h));
             img = g.decode(&samples, w, h);
         }
+        "multiref" if g.moss() => {
+            let n = p["refs"].as_array().map_or(0, |a| a.iter().filter(|r| truthy(r.get("image"))).count());
+            if !(1..=SNAPREF_MOSS_MAX).contains(&n) {
+                return err(format!("MOSS 的角色參考（SnapRef）需要 1～{SNAPREF_MOSS_MAX} 張同一個角色的參考圖"));
+            }
+            let model = model_chain(&mut g, p, vec![]);
+            (w, h) = (snap(f(p.get("width"), 0.0), step, 256), snap(f(p.get("height"), 0.0), step, 256));
+            let (pos, neg, lat) = (g.text(&prompt), g.text(&negative), g.empty_latent(w, h));
+            let samples = sample(&mut g, &model, &pos, &neg, &lat, p, seed, 1.0, None, (w, h));
+            img = g.decode(&samples, w, h);
+        }
         "multiref" if g.mmimage() => (img, w, h) = mmimage_graph(&mut g, p, input_dir, "multiref", &prompt, seed)?,
         "multiref" => {
             // 多圖參考（Qwen 2.1 最多 10 張；MiniMax H3 Image 走上方分支最多 16 張）
             if !q {
-                return err("多圖參考支援 Qwen 2.1、MiniMax H3 Image 與 Anima（SnapRef）模型，請先切換模型");
+                return err("多圖參考支援 Qwen 2.1、MiniMax H3 Image、Anima 與 MOSS（SnapRef）模型，請先切換模型");
             }
             let refs: Vec<&Value> = match p.get("refs") {
                 Some(Value::Array(a)) => a
@@ -2269,52 +2366,90 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
                 .filter(|v| truthy(Some(v)))
                 .unwrap_or(&empty);
             let sc = f(up.get("scale"), 2.0);
-            let st = if q || mm { 32 } else { 8 };
-            let (w0, h0) = (snap(ow as f64 * sc, st, 64), snap(oh as f64 * sc, st, 64));
-            let loader = g.add(
-                "UpscaleModelLoader",
-                json!({"model_name": raw(up, "upscaler", json!("4x-AnimeSharp.safetensors"))}),
-            );
-            let li = g.add("LoadImage", json!({"image": init}));
-            let im = g.add(
-                "ImageUpscaleWithModel",
-                json!({"upscale_model": loader, "image": li}),
-            );
-            let mut im = g.scale(&im, w0, h0, "disabled", "lanczos");
-            if truthy(up.get("refine")) {
-                let model = model_chain(&mut g, p, vec![]);
-                if mm {
-                    let mp = ensure_mm_picture1(&adapt_mmimage_refs(&prompt));
-                    let (pos, neg, _) = mmimage_cond(&mut g, p, &mp, std::slice::from_ref(&im), json!(w0), json!(h0), false);
-                    let lat = g.encode(&im, w0, h0);
-                    let smp = mmimage_sample(&mut g, &model, &pos, &neg, &lat, p, seed, f(up.get("denoise"), 0.3));
-                    im = mmimage_decode(&mut g, &smp, p);
+            let upscaler_name = s(up.get("upscaler"), "4x-AnimeSharp.safetensors");
+            if let Some(kind) = upscaler_name.strip_prefix("steppe:") {
+                let use_flux2 = kind == "flux2"
+                    || (kind == "auto" && matches!(fam.as_str(), "moss" | "flux"));
+                let (vae_name, steppe_model) = if use_flux2 {
+                    ("flux2-vae.safetensors", "steppe_flux_2_200M_1step.safetensors")
                 } else {
-                    let (pos, neg) = if q {
-                        let (a, b, _) = g.qtext(&prompt, &negative, &[]);
-                        (a, b)
-                    } else {
-                        let pos = g.text(&prompt);
-                        let neg = g.neg_text(&pos, &negative, f(p.get("cfg"), 0.0));
-                        (pos, neg)
-                    };
-                    let lat = g.encode(&im, w0, h0);
-                    let smp = sample(
-                        &mut g,
-                        &model,
-                        &pos,
-                        &neg,
-                        &lat,
-                        p,
-                        seed,
-                        f(up.get("denoise"), 0.3),
-                        None,
-                        (w0, h0),
+                    ("qwen_image_vae.safetensors", "steppe_wan_2_1_200M_1step.safetensors")
+                };
+                let passes: i64 = if sc >= 3.5 { 2 } else { 1 };
+                let mult = if passes == 2 { 4 } else { 2 };
+                let hff = f(up.get("hff"), 0.9).clamp(-1.0, 1.0);
+                let li = g.add("LoadImage", json!({"image": init}));
+                let vae = g.add("VAELoader", json!({"vae_name": vae_name}));
+                let mut lat = g.add("VAEEncode", json!({"pixels": li, "vae": vae}));
+                let loader = g.add(
+                    "SteppeLoadUpscaler",
+                    json!({"model_name": steppe_model, "dtype": "auto", "compile": false}),
+                );
+                for pass in 0..passes {
+                    lat = g.add(
+                        "SteppeUpscaleLatent",
+                        json!({
+                            "upscaler": loader,
+                            "latent": lat,
+                            "spatial": true,
+                            "temporal": false,
+                            "hff": hff,
+                            "guidance": 1.0,
+                            "steps": 0,
+                            "seed": seed.wrapping_add(pass),
+                        }),
                     );
-                    im = g.decode(&smp, w0, h0);
                 }
+                let im = g.add("VAEDecode", json!({"samples": lat, "vae": vae}));
+                (img, w, h) = (im, ow * mult, oh * mult);
+            } else {
+                let st = if q || mm { 32 } else { 8 };
+                let (w0, h0) = (snap(ow as f64 * sc, st, 64), snap(oh as f64 * sc, st, 64));
+                let loader = g.add(
+                    "UpscaleModelLoader",
+                    json!({"model_name": raw(up, "upscaler", json!("4x-AnimeSharp.safetensors"))}),
+                );
+                let li = g.add("LoadImage", json!({"image": init}));
+                let im = g.add(
+                    "ImageUpscaleWithModel",
+                    json!({"upscale_model": loader, "image": li}),
+                );
+                let mut im = g.scale(&im, w0, h0, "disabled", "lanczos");
+                if truthy(up.get("refine")) {
+                    let model = model_chain(&mut g, p, vec![]);
+                    if mm {
+                        let mp = ensure_mm_picture1(&adapt_mmimage_refs(&prompt));
+                        let (pos, neg, _) = mmimage_cond(&mut g, p, &mp, std::slice::from_ref(&im), json!(w0), json!(h0), false);
+                        let lat = g.encode(&im, w0, h0);
+                        let smp = mmimage_sample(&mut g, &model, &pos, &neg, &lat, p, seed, f(up.get("denoise"), 0.3));
+                        im = mmimage_decode(&mut g, &smp, p);
+                    } else {
+                        let (pos, neg) = if q {
+                            let (a, b, _) = g.qtext(&prompt, &negative, &[]);
+                            (a, b)
+                        } else {
+                            let pos = g.text(&prompt);
+                            let neg = g.neg_text(&pos, &negative, f(p.get("cfg"), 0.0));
+                            (pos, neg)
+                        };
+                        let lat = g.encode(&im, w0, h0);
+                        let smp = sample(
+                            &mut g,
+                            &model,
+                            &pos,
+                            &neg,
+                            &lat,
+                            p,
+                            seed,
+                            f(up.get("denoise"), 0.3),
+                            None,
+                            (w0, h0),
+                        );
+                        im = g.decode(&smp, w0, h0);
+                    }
+                }
+                (img, w, h) = (im, w0, h0);
             }
-            (img, w, h) = (im, w0, h0);
         }
         other => return err(format!("未知的模式：{other}")),
     }
@@ -2929,6 +3064,37 @@ mod tests {
     }
 
     #[test]
+    fn moss_multiref_uses_snapref_after_loras() {
+        // 2026-12-08 實測 SnapRef-Moss PRE1：MOSS Base int8 也能用；接在 LoRA 後、ModelSamplingAuraFlow 前
+        let dir = std::env::temp_dir();
+        let p = json!({"mode": "multiref", "family": "moss", "model": "moss_image_base_int8_convrot.safetensors", "prompt": "a girl", "negative": "",
+                       "seed": 1, "steps": 25, "cfg": 3, "sampler": "euler", "scheduler": "sgm_uniform", "width": 1536, "height": 1024,
+                       "loras": [{"name": "moss/style.safetensors", "strength": 0.8, "enabled": true}],
+                       "refs": [{"image": "face.png"}, {"image": "body.png", "strength": 0.5}],
+                       "snapref": {"fidelity": 0.7}});
+        let (n, info) = build(&p, &dir, 0).unwrap();
+        assert_eq!((info["width"].as_i64(), info["height"].as_i64()), (Some(1536), Some(1024)));
+        let (id, sr) = n.iter().find(|(_, v)| v["class_type"] == "SnapRefMoss").unwrap();
+        let i = &sr["inputs"];
+        assert_eq!((i["reference_1"].as_str(), i["reference_2"].as_str(), i["weight_2"].as_f64()), (Some("face.png"), Some("body.png"), Some(0.5)));
+        assert!(i.get("reference_3").is_none());
+        assert_eq!((i["strength"].as_f64(), i["fidelity"].as_f64(), i["adapter"].as_str()), (Some(1.0), Some(0.7), Some(SNAPREF_MOSS_ADAPTER)));
+        assert_eq!(n[i["model"][0].as_str().unwrap()]["class_type"], "LoraLoaderModelOnly");
+        let ms = n.values().find(|v| v["class_type"] == "ModelSamplingAuraFlow").unwrap();
+        assert_eq!(ms["inputs"]["model"][0].as_str(), Some(id.as_str()));
+        assert!(!n.values().any(|v| v["class_type"] == "VAEEncode"), "從空白畫");
+        // 一般文生圖就算帶了 refs 也不接
+        let mut t = p.clone();
+        t["mode"] = json!("txt2img");
+        let (n, _) = build(&t, &dir, 0).unwrap();
+        assert!(!n.values().any(|v| v["class_type"] == "SnapRefMoss"));
+        // 超過 4 張擋下
+        let mut many = p.clone();
+        many["refs"] = json!([{"image":"a.png"},{"image":"b.png"},{"image":"c.png"},{"image":"d.png"},{"image":"e.png"}]);
+        assert!(build(&many, &dir, 0).unwrap_err().0.contains("1～4"));
+    }
+
+    #[test]
     fn moss_img2img_and_no_multiref() {
         let dir = std::env::temp_dir();
         let img = dir.join("aw_test_moss_i2i.png");
@@ -2955,7 +3121,7 @@ mod tests {
         assert_eq!(n.values().find(|v| v["class_type"] == "KSampler").unwrap()["inputs"]["denoise"], 1.0);
         let mut m = p.clone();
         m["mode"] = json!("multiref");
-        assert!(build(&m, &dir, 0).unwrap_err().0.contains("支援 Qwen 2.1"));
+        assert!(build(&m, &dir, 0).unwrap_err().0.contains("SnapRef"), "MOSS 多圖參考走 SnapRef，沒給參考圖要擋");
         let _ = std::fs::remove_file(img);
     }
 
@@ -3480,6 +3646,53 @@ mod tests {
         m.put_pixel(10, 5, image::Luma([255]));
         m.put_pixel(20, 30, image::Luma([200]));
         assert_eq!(bbox_of(&m), Some((10, 5, 21, 31)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn steppe_upscale_and_artist_mixer_graphs() {
+        let dir = play_dir("steppe_am", 832, 1216, &[]);
+        // 1) Steppe 2x Wan 2.1 VAE (Anima/Qwen)
+        let p2 = json!({
+            "mode": "upscale", "family": "anima", "model": "anima-turbo-v1.2.safetensors",
+            "prompt": "", "negative": "", "seed": 42, "init_image": "in.png",
+            "upscale": {"upscaler": "steppe:wan21", "scale": 2, "hff": 0.85}
+        });
+        let (n2, i2) = build(&p2, &dir, 0).unwrap();
+        assert_eq!(by_class(&n2, "SteppeLoadUpscaler")[0]["inputs"]["model_name"], "steppe_wan_2_1_200M_1step.safetensors");
+        assert_eq!(by_class(&n2, "VAELoader")[0]["inputs"]["vae_name"], "qwen_image_vae.safetensors");
+        assert_eq!(by_class(&n2, "SteppeUpscaleLatent").len(), 1);
+        assert!(by_class(&n2, "UNETLoader").is_empty(), "Steppe 獨立放大不載入主模型");
+        assert_eq!((i2["width"].as_i64(), i2["height"].as_i64()), (Some(1664), Some(2432)));
+
+        // 2) Steppe 4x FLUX.2 VAE (MOSS) — chains two SteppeUpscaleLatent passes
+        let p4 = json!({
+            "mode": "upscale", "family": "moss", "model": "moss_image_sft.safetensors",
+            "prompt": "", "negative": "", "seed": 99, "init_image": "in.png",
+            "upscale": {"upscaler": "steppe:flux2", "scale": 4, "hff": 0.9}
+        });
+        let (n4, i4) = build(&p4, &dir, 0).unwrap();
+        assert_eq!(by_class(&n4, "SteppeLoadUpscaler")[0]["inputs"]["model_name"], "steppe_flux_2_200M_1step.safetensors");
+        assert_eq!(by_class(&n4, "VAELoader")[0]["inputs"]["vae_name"], "flux2-vae.safetensors");
+        assert_eq!(by_class(&n4, "SteppeUpscaleLatent").len(), 2);
+        assert_eq!((i4["width"].as_i64(), i4["height"].as_i64()), (Some(3328), Some(4864)));
+
+        // 3) Anima-Artist-Mixer in txt2img
+        let pam = json!({
+            "mode": "txt2img", "family": "anima", "model": "anima-turbo-v1.2.safetensors",
+            "prompt": "1girl, solo", "negative": "", "width": 832, "height": 1216,
+            "steps": 8, "cfg": 1.0, "seed": 7,
+            "artist_mixer": {"enabled": true, "chain": "@fuzichoco::0.6\n@wlop::0.7", "strength": 1.1}
+        });
+        let (nam, _) = build(&pam, &dir, 0).unwrap();
+        assert_eq!(by_class(&nam, "AnimaArtistPack").len(), 1);
+        let ca = &by_class(&nam, "AnimaArtistCrossAttn")[0]["inputs"];
+        assert_eq!(ca["combine_mode"], "output_avg");
+        assert_eq!(ca["fusion_mode"], "interpolate");
+        assert_eq!(ca["enabled"], true);
+        assert_eq!(ca["apply_to_uncond"], false);
+        assert!((ca["strength"].as_f64().unwrap() - 1.1).abs() < 1e-6);
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }
