@@ -3,18 +3,111 @@
 //!   POST /api/detail        修臉／修手：SAM3 找出每張臉（手）的遮罩 → 存進 input → 排一張 mode=detail 的生圖任務
 //!   POST /api/play/save_grid X/Y 對照表在網頁拼好的格子圖存進圖庫（multipart：image＝PNG、meta＝JSON {prompt, xy}）
 //! 擴圖、差分、去背直接走 /api/generate（mode outpaint／diff／rembg，節點圖在 graphs.rs）。
-use super::api_director::random_seed;
-use super::{api_gen, bad, blocking, ok, ApiResult, Body, Shared};
+use super::api_director::{random_seed, to_input, wait_job};
+use super::run_registry::RunRegistry;
+use super::{api_gen, bad, blocking, ok, ApiError, ApiResult, Body, Shared};
 use crate::graphs;
 use crate::py::truthy;
 use axum::extract::{Multipart, State};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
+use tokio_util::sync::CancellationToken;
 
 /// 偵測任務最多等多久（前面可能還排著別的圖）
 const DETECT_WAIT: Duration = Duration::from_secs(900);
 /// 一次最多修幾個地方（graphs.rs 的 detail 也只收 8 個）
 const MAX_PARTS: usize = 8;
+
+static AUTO_DETAIL: LazyLock<RunRegistry> = LazyLock::new(RunRegistry::new);
+
+pub(super) fn auto_denoise(params: &Map<String, Value>) -> Option<f64> {
+    let options = params.get("sam3_auto")?;
+    let mode = params.get("mode").and_then(Value::as_str).unwrap_or("txt2img");
+    if options["enabled"] != true || !matches!(mode, "txt2img" | "img2img" | "multiref")
+        || truthy(params.get("xy"))
+        || params.get("model").and_then(Value::as_str).is_some_and(|model| model.starts_with(crate::image_wf::PREFIX))
+    {
+        return None;
+    }
+    Some(options["denoise"].as_f64().unwrap_or(0.4).clamp(0.05, 1.0))
+}
+
+pub(super) fn auto_ids() -> Vec<String> {
+    AUTO_DETAIL.ids()
+}
+
+pub(super) fn cancel_auto(pid: &str) -> bool {
+    let Some(token) = AUTO_DETAIL.token(pid) else { return false };
+    token.cancel();
+    true
+}
+
+pub(super) fn start_auto_detail(app: &Shared, pid: &str, denoise: f64) {
+    let Some(guard) = AUTO_DETAIL.begin(pid) else { return };
+    let app = app.clone();
+    let pid = pid.to_string();
+    crate::diagnostics::spawn(async move {
+        let token = guard.token();
+        let mut jobs = Vec::new();
+        let result = auto_detail(&app, &pid, denoise, &token, &mut jobs).await;
+        let status = match result {
+            _ if token.is_cancelled() => json!({"state":"cancelled", "jobs":jobs}),
+            Ok(()) => json!({"state":"submitted", "jobs":jobs}),
+            Err(err) => json!({"state":"error", "error":err.1, "jobs":jobs}),
+        };
+        if let Err(err) = app.db.run(
+            "UPDATE jobs SET info=json_set(info,'$.sam3',json(?)) WHERE id=?",
+            [status.to_string(), pid.clone()],
+        ) {
+            eprintln!("自動修臉狀態儲存失敗：{err}");
+        }
+        drop(guard);
+        app.hub.send(json!({"type":"sam3", "job":pid, "sam3":status}));
+    });
+}
+
+async fn auto_detail(app: &Shared, pid: &str, denoise: f64, token: &CancellationToken, jobs: &mut Vec<Value>) -> Result<(), ApiError> {
+    let wait = wait_job(app, pid, token);
+    tokio::pin!(wait);
+    loop {
+        tokio::select! {
+            biased;
+            _ = token.cancelled() => return Err(bad("已取消")),
+            result = &mut wait => { result.map_err(bad)?; break; }
+            _ = tokio::time::sleep(Duration::from_secs(15)) => app.pool.sync_job(pid).await,
+        }
+    }
+    let parent = app.db.job(pid)?.ok_or_else(|| bad("找不到原圖任務"))?;
+    let mut outputs = app.db.generation_outputs(pid)?;
+    if outputs.is_empty() {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        app.pool.sync_job(pid).await;
+        outputs = app.db.generation_outputs(pid)?;
+    }
+    if outputs.is_empty() { return Err(bad("原圖已不在圖庫，無法自動修臉")); }
+    for output in outputs {
+        if token.is_cancelled() { return Err(bad("已取消")); }
+        let filename = output["filename"].as_str().unwrap_or_default();
+        let sub = output["subfolder"].as_str().unwrap_or_default();
+        let rel = if sub.is_empty() { filename.to_string() } else { format!("{sub}/{filename}") };
+        let copy_app = app.clone();
+        let name = blocking(move || {
+            let src = crate::comfy::join_inside(&copy_app.paths.output, &rel).ok_or("原圖路徑無效")?;
+            to_input(&copy_app, &src, &format!("aw_auto_{:x}.png", random_seed()))
+        }).await.map_err(bad)?;
+        let mut params = parent["params"].clone();
+        params["init_image"] = json!(name);
+        let request = json!({"params":params, "what":"face", "denoise":denoise});
+        let result = submit_detail(app, &request, token).await;
+        if result.is_err() {
+            let _ = tokio::fs::remove_file(app.paths.input.join(&name)).await;
+        }
+        let (children, _) = result?;
+        jobs.extend(children);
+    }
+    Ok(())
+}
 
 /// ComfyUI 的清單裡有沒有生圖站要的這個檔（或同一家改過名字的版本，見 comfy::pick_alternative）；沒有的話 Err 是講清楚缺什麼、放哪、去哪下載的白話
 fn have(list: &[Value], name: &str) -> Result<(), String> {
@@ -62,6 +155,11 @@ pub(super) async fn wait_history(app: &Shared, pid: &str, what: &str) -> Result<
 
 /// {params: 原圖的生成參數，init_image＝input 裡的檔名, what: "face"|"hand"|"both", threshold?, denoise?, extra?}
 pub async fn detail(State(app): State<Shared>, Body(b): Body) -> ApiResult {
+    let (jobs, found) = submit_detail(&app, &b, &CancellationToken::new()).await?;
+    ok(json!({"jobs": jobs, "found": found}))
+}
+
+async fn submit_detail(app: &Shared, b: &Value, token: &CancellationToken) -> Result<(Vec<Value>, usize), ApiError> {
     if !app.comfy.live().online {
         return Err(bad("ComfyUI 沒有連線。解法：重新開啟「繪匣 PaintDeck」。"));
     }
@@ -87,8 +185,19 @@ pub async fn detail(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     };
     let th = b.get("threshold").and_then(Value::as_f64).unwrap_or(0.4);
     let nodes = graphs::detect_graph(&init, &words, th);
+    if token.is_cancelled() { return Err(bad("已取消")); }
     let pid = app.comfy.submit(&Value::Object(nodes), &json!({})).await.map_err(|e| bad(e.0))?;
-    let h = wait_history(&app, &pid, "偵測").await.map_err(bad)?;
+    let h = tokio::select! {
+        result = wait_history(app, &pid, "偵測") => result.map_err(bad)?,
+        _ = token.cancelled() => {
+            if app.comfy.live().running.as_deref() == Some(pid.as_str()) {
+                let _ = app.comfy.post("/interrupt", &json!({"prompt_id":pid})).await;
+            } else {
+                let _ = app.comfy.post("/queue", &json!({"delete":[pid]})).await;
+            }
+            return Err(bad("已取消"));
+        }
+    };
 
     // PreviewImage 的結果在 temp；照節點編號排（先臉後手），每個物件一張
     let mut outs: Vec<(i64, Value)> = h["outputs"]
@@ -155,6 +264,7 @@ pub async fn detail(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     for k in [
         "refs", "mask", "inpaint", "upscale", "control", "hires", "layout", "strip", "sheet", "diff", "outpaint", "pose_control",
         "video_preview", "poster", "size_mode", "pixels", "ref_pixels", "director", "agent", "comic", "idea", "pe_prompt", "detail",
+        "sam3_auto", "_node",
     ] {
         p.shift_remove(k);
     }
@@ -165,8 +275,14 @@ pub async fn detail(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     p.insert("detail".into(), json!({"masks": masks, "what": what, "extra": extra, "from_mode": mode}));
     p.insert("denoise".into(), json!(b.get("denoise").and_then(Value::as_f64).unwrap_or(0.4).clamp(0.05, 1.0)));
     p.insert("seed".into(), json!(random_seed()));
-    let jobs = api_gen::submit_jobs(&app, p, 1).await?;
-    ok(json!({"jobs": jobs, "found": n}))
+    if token.is_cancelled() { return Err(bad("已取消")); }
+    let jobs = api_gen::submit_jobs(app, p, 1).await?;
+    if token.is_cancelled() {
+        let ids: Vec<_> = jobs.iter().filter_map(|job| job["job"].as_str().map(str::to_owned)).collect();
+        app.pool.cancel(&ids).await;
+        return Err(bad("已取消"));
+    }
+    Ok((jobs, n))
 }
 
 pub async fn save_grid(State(app): State<Shared>, mut mp: Multipart) -> ApiResult {
@@ -196,4 +312,33 @@ pub async fn save_grid(State(app): State<Shared>, mut mp: Multipart) -> ApiResul
     let image = app.db.image(iid)?.map(Value::Object).unwrap_or(Value::Null);
     app.hub.send(json!({"type": "image", "job": Value::Null, "image": image}));
     ok(image)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_requested_generation_jobs_start_auto_detail() {
+        let strength = |params: &Value| auto_denoise(params.as_object().unwrap());
+        let mut params = json!({"mode":"txt2img", "model":"synthetic"});
+        assert_eq!(strength(&params), None);
+        params["sam3_auto"] = json!({"enabled":false});
+        assert_eq!(strength(&params), None);
+        params["sam3_auto"] = json!({"enabled":true,"denoise":0.55});
+        for mode in ["txt2img", "img2img", "multiref"] {
+            params["mode"] = json!(mode);
+            assert_eq!(strength(&params), Some(0.55));
+        }
+        for mode in ["detail", "video", "upscale", "inpaint"] {
+            params["mode"] = json!(mode);
+            assert_eq!(strength(&params), None);
+        }
+        params["mode"] = json!("txt2img");
+        params["xy"] = json!({"run":"test"});
+        assert_eq!(strength(&params), None);
+        params["xy"] = Value::Null;
+        params["model"] = json!("wf:test");
+        assert_eq!(strength(&params), None);
+    }
 }

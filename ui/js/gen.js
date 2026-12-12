@@ -19,7 +19,8 @@ import * as taglib from "./taglib.js";
 import * as speedup from "./turbo.js";
 import * as wardrobe from "./wardrobe.js";
 import * as library from "./library.js";
-import { pickFromGallery, openLightboxRecord, openCompare } from "./gallery.js";
+import { pickFromGallery, openLightboxRecord, openCompare, onNewImage } from "./gallery.js";
+import * as queue from "./queue.js";
 import * as deck from "./deck.js";
 import { layoutEditor } from "./layout.js";
 import * as play from "./play.js";
@@ -563,7 +564,7 @@ export function init() {
   F("stopBtn").onclick = async () => { try { await api("/api/interrupt", { json: {} }); } catch (e) { toast("停止失敗：" + e.message, "err"); } };
   F("clearBtn").onclick = async () => {
     try { await api("/api/clear_queue", { json: {} }); } catch (e) { return toast("全停失敗：" + e.message, "err"); }
-    S.pending.clear(); S.running = null; F("liveBadge").hidden = true; renderStrip();
+    clearPending();
   };
   document.addEventListener("keydown", (e) => {
     // 有浮層開著（提示詞庫、反推、影片、遮罩…）時不要在背景偷偷生成
@@ -2164,10 +2165,11 @@ async function sweep(l) {
   p.seed = p.seed ?? Math.floor(Math.random() * 2 ** 40);
   F("seed").value = p.seed;
   const others = S.loras.filter((x) => x.enabled && x.name !== l.name && !mismatch(x)).map((x) => ({ name: x.name, strength: x.strength }));
+  setAutoDetail(p);
   try {
     for (const v of vals) {
       const r = await api("/api/generate", { json: { params: { ...p, loras: v ? [...others, { name: l.name, strength: v }] : others }, count: 1 } });
-      for (const j of r.jobs) S.pending.set(j.job, { seed: j.seed, sourceRevision });
+      trackJobs(r.jobs, sourceRevision, p.sam3_auto);
     }
     S.lastSeed = p.seed;
     renderStrip();
@@ -2812,6 +2814,13 @@ export function onTraining(m) {
   paintTrainingBanner();
 }
 
+export function setAutoDetail(params) {
+  delete params.sam3_auto;
+  if (F("autoDetail")?.checked && !params.xy && !params.model?.startsWith("wf:") && ["txt2img", "img2img", "multiref"].includes(params.mode)) {
+    params.sam3_auto = { enabled: true, denoise: +(F("detailDenoise")?.value || 0.4) };
+  }
+}
+
 async function generate() {
   await initialTraining;
   const warning = confirmGenWhileTraining(localTraining);
@@ -2886,10 +2895,10 @@ async function generate() {
     // 「送到」下拉在看的節點（顯示中才有值）：沒給＝後端自動分配
     const nodeWrap = F("genNodeWrap");
     if (nodeWrap && !nodeWrap.hidden && F("genNode").value) q.node = F("genNode").value;
+    setAutoDetail(q);
     const r = await api("/api/generate", { json: { params: q, count } });
-    for (const j of r.jobs) S.pending.set(j.job, { seed: j.seed, sourceRevision });
     S.lastSeed = r.jobs[0]?.seed;
-    renderStrip();
+    trackJobs(r.jobs, sourceRevision, q.sam3_auto);
     if (r.jobs[0]?.skipped_loras?.length) skippedToast(r.jobs[0].skipped_loras);
     // 開了卻不會生效的設定（後端 ignored_notes）：照樣會畫，但要講
     if (r.jobs[0]?.notes?.length) toast(r.jobs[0].notes.join("\n"), "err");
@@ -2932,8 +2941,34 @@ export function onPreview(blob) {
   F("viewEmpty").hidden = true;
 }
 
-export function onImage(job, rec) {
-  if (!S.pending.has(job)) return;  // 只收從生成頁送出的圖；助手、導演台、漫畫台的圖不要混進幻燈片
+let syncTimer, syncing = false, syncAgain = false;
+
+export function clearPending() {
+  S.pending.clear();
+  clearTimeout(syncTimer);
+  S.running = null;
+  F("liveBadge").hidden = true;
+  renderStrip();
+}
+
+export function trackJobs(jobs, sourceRevision, options) {
+  for (const job of jobs) {
+    if (S.pending.has(job.job)) continue;
+    const legacyDenoise = !job.sam3 && !app.state?.sam3_auto && options?.enabled ? options.denoise : null;
+    S.pending.set(job.job, { seed: job.seed, sourceRevision, sam3: job.sam3, legacyDenoise, seen: new Set() });
+  }
+  renderStrip();
+  queue.refresh();
+  scheduleSync();
+}
+
+export function onImage(job, rec, cached = false) {
+  const pending = S.pending.get(job);
+  if (!pending || !rec?.id || pending.seen.has(rec.id)) return;
+  pending.seen.add(rec.id);
+  if (!cached) queue.onImage(job, rec);
+  play.onImage(job, rec);
+  S.results = S.results.filter((item) => item.id !== rec.id && !(rec.filename && item.filename === rec.filename && item.subfolder === rec.subfolder));
   S.results.unshift(rec);
   if (S.results.length > 200) S.results.pop();
   if (followStrip()) viewsrc.onResult(rec, S.pending.get(job).sourceRevision);
@@ -2942,28 +2977,77 @@ export function onImage(job, rec) {
 
 /** ws 斷線重連後跟後端的任務清單對帳：斷線那段時間跑完的任務，finish／image 事件收不到，
  *  「等待中」的格子和「生成中」標記會永遠卡著（2026-11-10 以前只能按「全停」，那會真的清掉佇列） */
-export async function reconcile() {
+export function reconcile() {
   initialTraining = refreshTraining();
-  if (!S.pending.size) return;
-  let jobs;
-  try { jobs = (await api("/api/jobs?limit=300")).jobs; } catch { return; }
-  const by = new Map(jobs.map((j) => [j.id, j]));
-  let gone = 0;
-  for (const id of [...S.pending.keys()]) {
-    const j = by.get(id);
-    if (j && (j.status === "queued" || j.status === "running")) continue;
-    S.pending.delete(id);
-    gone++;
-    if (id === S.running) S.running = null;
-  }
-  if (!gone) return;
-  if (!S.running) F("liveBadge").hidden = true;
-  renderStrip();
-  toast("連線中斷的那段時間有任務結束了：畫好的圖在圖庫", "ok");
+  scheduleSync();
 }
 
-export function onFinish(m) {
-  if (!S.pending.has(m.job)) return;
+export function scheduleSync(delay = 0) {
+  if (syncing) { syncAgain = true; return; }
+  clearTimeout(syncTimer);
+  if (S.pending.size) syncTimer = setTimeout(syncPending, delay);
+}
+
+async function syncPending() {
+  syncing = true;
+  try {
+    const ids = [...S.pending.keys()];
+    for (let offset = 0; offset < ids.length; offset += 50) {
+      const batch = ids.slice(offset, offset + 50);
+      const reply = await api(`/api/jobs?limit=300&ids=${encodeURIComponent(batch.join(","))}`);
+      const byId = new Map(reply.jobs.map((job) => [job.id, job]));
+      for (const id of batch) {
+        const job = byId.get(id);
+        if (!job && !reply.by_ids && reply.jobs.length >= 300) continue;
+        await syncJob(id, job);
+      }
+    }
+  } catch {
+    syncAgain = false;
+  } finally {
+    syncing = false;
+    scheduleSync(syncAgain ? 0 : 4000);
+    syncAgain = false;
+  }
+}
+
+async function syncJob(id, job) {
+  const pending = S.pending.get(id);
+  if (!pending) return;
+  for (const image of job?.images || []) {
+    if (image.deleted || pending.seen.has(image.id)) continue;
+    const rec = await api(`/api/image/${image.id}`).catch(() => null);
+    if (S.pending.get(id) !== pending) return;
+    if (!rec || rec.deleted || pending.seen.has(rec.id)) continue;
+    const cached = rec.job !== id;
+    onImage(id, rec, cached);
+    if (!cached) onNewImage(rec);
+  }
+  if (job?.sam3?.state === "detecting" && !pending.detecting) {
+    pending.detecting = true;
+    renderStrip();
+    queue.refresh();
+  }
+  if (job?.status === "running" || job?.status === "queued") return;
+  if (job?.status === "done" && pending.sam3) {
+    if (job.sam3?.jobs?.length) trackJobs(job.sam3.jobs, pending.sourceRevision);
+    if (!job.sam3 || job.sam3.state === "error") toast("自動修臉：" + (job.sam3?.error || "偵測中斷，請在原圖上重新修臉"), "err");
+  }
+  const event = { job: id, status: job?.status || "lost", error: job?.error };
+  play.onFinish(event);
+  onFinish(event, true);
+  queue.onFinish(event, S.pending.size, true);
+}
+
+export function onFinish(m, confirmed = false) {
+  const pending = S.pending.get(m.job);
+  if (!pending) return;
+  if (!confirmed && m.status === "done" && (pending.sam3 || !pending.seen.size)) {
+    pending.detecting = !!pending.sam3;
+    renderStrip();
+    scheduleSync();
+    return;
+  }
   S.pending.delete(m.job);
   if (m.job === S.running) { S.running = null; F("liveBadge").hidden = true; }
   if (m.status === "error") toast("生成失敗：" + (m.error || "沒有收到原因：點狀態列的系統狀態看看，或看資料夾裡的 data\\logs\\comfyui.log 最後幾行"), "err");
@@ -3015,7 +3099,7 @@ function show(rec) {
 export function renderStrip() {
   const s = F("strip");
   s.innerHTML = "";
-  for (let i = 0; i < S.pending.size; i++) s.append(el("div", { class: "pending" }, "等待中"));
+  for (const job of S.pending.values()) s.append(el("div", { class: "pending" }, job.detecting ? "SAM3 偵測中" : "等待中"));
   for (const r of S.results) {
     const cls = [S.current?.id === r.id && "sel", !stripSeen.has(r.id) && "new"].filter(Boolean).join(" ");
     s.append(el("img", { src: galleryThumbUrl(r.id), "data-id": r.id, class: cls, onclick: () => viewsrc.select(r) }));
@@ -3265,8 +3349,7 @@ F("vidGo").onclick = async () => {
       return toast("已送到雲端：H3 影片做好會進圖庫（進度在「導演 → H3 影片」）", "ok");
     }
     const res = await api("/api/generate", { json: { count: 1, params } });
-    for (const j of res.jobs) S.pending.set(j.job, { seed: j.seed });
-    renderStrip();
+    trackJobs(res.jobs);
     closeModal("#vidModal");
     toast(h3 ? "H3 影片已排入：本機要跑幾分鐘，進度看右上角的任務面板" : "影片已排入", "ok");
   } catch (e) { toast(e.message, "err"); }

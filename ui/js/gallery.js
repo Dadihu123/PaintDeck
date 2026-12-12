@@ -157,7 +157,13 @@ export function invalidate() { loaded = false; clearSel(); }  // 恢復原廠、
 
 export function onNewImage(rec) {
   if (!loaded || view !== "all" || F("galQ").value || activeFilters()) return;
-  total++;
+  if (!rec?.id || items.some((item) => item.id === rec.id)) return;
+  const replaced = rec.filename && items.find((item) => item.filename === rec.filename && item.subfolder === rec.subfolder);
+  if (replaced) {
+    items = items.filter((item) => item !== replaced);
+    $(`#galGrid [data-id="${replaced.id}"]`)?.remove();
+    if (sel.delete(replaced.id)) renderSel();
+  } else total++;
   // 新圖在第 1 頁最前面：在第 1 頁就直接插進去，擠出這頁最後一張；在別頁只更新張數
   if (page === 1) {
     // 換一個新陣列（燈箱可能正拿著舊的那個在翻）

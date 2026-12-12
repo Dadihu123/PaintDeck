@@ -25,8 +25,7 @@ async function fullParams(rec) {
 }
 const toInput = (rec) => api("/api/to_input", { json: { id: rec.id } });
 function track(jobs) {
-  for (const j of jobs) gen.S.pending.set(j.job, { seed: j.seed });
-  gen.renderStrip();
+  gen.trackJobs(jobs);
 }
 
 function dialog(id, title, cls = "") {
@@ -80,8 +79,9 @@ export async function vary(rec) {
       Object.assign(p, { mode: "img2img", init_image: r.name, size_mode: "auto", pixels: f === "anima" ? 1024 * 1536 : 1024 * 1024,
         denoise: f === "qwen21" ? 0.55 : f === "moss" ? 0.5 : 0.45, seed: null });
     }
+    gen.setAutoDetail(p);
     const res = await api("/api/generate", { json: { params: p, count: 4 } });
-    track(res.jobs);
+    gen.trackJobs(res.jobs, undefined, p.sam3_auto);
     toast(f === "mmimage" ? "已送出 4 張變體（MiniMax 參考改圖、換種子）" : `已送出 4 張變體（重繪 ${p.denoise}、換種子）`, "ok");
   } catch (e) { toast("變體失敗：" + e.message, "err"); }
 }
@@ -117,14 +117,13 @@ export async function steppeUpscale(rec, quiet = false) {
 
 // ---------------------------------------------------------------- 修臉／修手（SAM3 找位置 → 每處裁下來放大重畫 → 貼回）
 const WHAT = { face: "臉", hand: "手", both: "臉和手" };
-export async function detail(rec, what = "face", quiet = false) {
+export async function detail(rec, what = "face", quiet = false, denoise = +($("#detailDenoise")?.value || 0.4)) {
   try {
     const p = await fullParams(rec);
     if (["rembg", "xy", "video"].includes(p.mode)) return toast("這張圖不能修細節", "err");
     const r = await toInput(rec);
     p.init_image = r.name;
     if (!quiet) toast(`正在找${WHAT[what]}…（第一次要載入偵測模型，多等十幾秒）`);
-    const denoise = +($("#detailDenoise")?.value || 0.4);
     const res = await api("/api/detail", { json: { params: p, what, denoise } });
     track(res.jobs);
     toast(`找到 ${res.found} 處${WHAT[what]}，已排進佇列重畫（重繪 ${denoise}）`, "ok");
@@ -478,11 +477,11 @@ function progress() {
   p.textContent = `送出 ${run.sent}／${run.total}・完成 ${run.cells.size}／${run.total}`;
 }
 
-/** main.js 收到新圖時呼叫（要在 gen.onImage 之前） */
 export function onImage(job, rec) {
   if (run?.jobs.has(job)) { run.cells.set(run.jobs.get(job), rec); progress(); check(); }
   else if (gen.S.pending.has(job) && ["txt2img", "img2img", "multiref"].includes(rec?.mode) && !rec?.params?.xy) {
-    if ($("#autoDetail")?.checked) detail(rec, "face", true);
+    const denoise = gen.S.pending.get(job).legacyDenoise;
+    if (denoise != null) detail(rec, "face", true, denoise);
     if ($("#steppeOn")?.checked) steppeUpscale(rec, true);
   }
 }

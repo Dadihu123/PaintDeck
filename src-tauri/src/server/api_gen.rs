@@ -1,5 +1,5 @@
 //! 狀態、設定、生成、任務面板、系統狀態（對照舊版 server.py 同名的函式）。
-use super::{api_bundle, api_wf, bad, blocking, internal, not_found, ok, ApiResult, Body, Shared, VERSION};
+use super::{api_bundle, api_play, api_wf, bad, blocking, internal, not_found, ok, ApiResult, Body, Shared, VERSION};
 use crate::families::{self, ANIMA, FAMILY_NAMES, MOSS};
 use crate::graphs;
 use crate::py::{self, now, truthy};
@@ -220,7 +220,7 @@ pub async fn state(State(app): State<Shared>) -> ApiResult {
     ok(json!({
         "online": live.online, "remaining": live.queue_remaining, "running": live.running, "progress": live.progress,
         "models": models, "presets": presets, "tagger": app.tagger.available(),
-        "settings": settings::public_view(&s), "pe": app.pe.status(), "version": VERSION,
+        "settings": settings::public_view(&s), "pe": app.pe.status(), "version": VERSION, "sam3_auto": true,
     }))
 }
 
@@ -565,7 +565,16 @@ pub async fn generate(State(app): State<Shared>, Body(body): Body) -> ApiResult 
 
 /// 送出 count 張（每張種子 +1）。家族由伺服器看檔頭決定，不同家族的 LoRA 直接略過
 pub async fn submit(app: &Shared, p: Map<String, Value>, count: i64) -> ApiResult {
-    let jobs = submit_jobs(app, p, count).await?;
+    let denoise = api_play::auto_denoise(&p);
+    let mut jobs = submit_batch(app, p, count, true).await?;
+    if let Some(denoise) = denoise {
+        for job in &mut jobs {
+            if let Some(pid) = job["job"].as_str() {
+                api_play::start_auto_detail(app, pid, denoise);
+                job["sam3"] = json!(true);
+            }
+        }
+    }
     ok(json!({"jobs": jobs}))
 }
 
@@ -900,6 +909,15 @@ pub async fn submit_jobs(
     p: Map<String, Value>,
     count: i64,
 ) -> Result<Vec<Value>, super::ApiError> {
+    submit_batch(app, p, count, false).await
+}
+
+async fn submit_batch(
+    app: &Shared,
+    p: Map<String, Value>,
+    count: i64,
+    gallery_request: bool,
+) -> Result<Vec<Value>, super::ApiError> {
     // 影片用內建的 H3（請求指定、或設定選的；舊的 ltx23 也算）：換成 H3 參數排進本機 ComfyUI。匯入的影片工作流照舊走 prepare
     if p.get("mode").and_then(Value::as_str) == Some("video") && video_engine(&app.paths, &p) == video_wf::BUILTIN {
         let mut jobs = super::api_h3::submit_from_gen(app, &p, count).await?;
@@ -940,7 +958,7 @@ pub async fn submit_jobs(
     let p = Value::Object(p);
     let mut jobs: Vec<Value> = vec![];
     for i in 0..count {
-        match submit_one(app, &p, i, video, &fam, flow.as_ref()).await {
+        match submit_one(app, &p, i, video, &fam, flow.as_ref(), gallery_request).await {
             Ok(j) => jobs.push(j),
             Err(e) => {
                 // 送到一半失敗：前面已經排進 ComfyUI 的幾張也收回，免得網頁說失敗、背景卻還在畫（使用者再按一次就重複了）
@@ -975,6 +993,7 @@ async fn submit_one(
     video: bool,
     fam: &str,
     flow: Option<&Flow>,
+    gallery_request: bool,
 ) -> Result<Value, super::ApiError> {
     let paths = &app.paths;
     {
@@ -991,6 +1010,9 @@ async fn submit_one(
             None => blocking(move || graphs::build(&pp, &input, i)).await,
         };
         let (nodes, mut info) = built.map_err(build_error)?;
+        if gallery_request && !video {
+            info["gallery_request"] = json!(true);
+        }
         info["idea"] = if truthy(p.get("idea")) {
             p["idea"].clone()
         } else {
@@ -1088,9 +1110,22 @@ pub async fn jobs_list(
     }
     .clamp(1, 300);
     let db = &app.db;
-    let mut rows = db.jobs(limit)?;
+    let automatic = api_play::auto_ids();
+    let mut rows = match q.get("ids") {
+        Some(ids) => db.jobs_by_ids(&ids.split(',').filter(|id| !id.is_empty()).take(300).collect::<Vec<_>>())?,
+        None => db.jobs(limit)?,
+    };
     let mut avg: HashMap<(String, String), Value> = HashMap::new();
     for r in rows.iter_mut() {
+        if r["status"] == "done" && !r.contains_key("sam3") && automatic.iter().any(|id| r["id"] == id.as_str()) {
+            r.insert("status".into(), json!("running"));
+            r.insert("sam3".into(), json!({"state":"detecting"}));
+        }
+        if q.contains_key("ids") {
+            r.remove("summary");
+            r.remove("params");
+            continue;
+        }
         if !matches!(r["status"].as_str(), Some("queued" | "running")) {
             continue;
         }
@@ -1110,7 +1145,7 @@ pub async fn jobs_list(
         r.insert("avg_seconds".into(), avg[&k].clone());
     }
     let l = app.comfy.live();
-    ok(json!({"jobs": rows, "running": l.running, "progress": l.progress, "now": now()}))
+    ok(json!({"jobs": rows, "running": l.running, "progress": l.progress, "now": now(), "by_ids": q.contains_key("ids")}))
 }
 
 /// 用同樣的參數（含種子、已展開的 {a|b}）再跑一次
@@ -1132,8 +1167,8 @@ pub async fn jobs_retry(State(app): State<Shared>, Body(body): Body) -> ApiResul
 /// 「清掉已結束的」：只刪任務紀錄，圖不動
 pub async fn jobs_clear(State(app): State<Shared>) -> ApiResult {
     app.db.run(
-        "DELETE FROM jobs WHERE status NOT IN ('queued','running')",
-        [],
+        "DELETE FROM jobs WHERE status NOT IN ('queued','running') AND id NOT IN (SELECT value FROM json_each(?))",
+        [json!(api_play::auto_ids()).to_string()],
     )?;
     ok(json!({"ok": true}))
 }
@@ -1147,6 +1182,9 @@ pub async fn interrupt(State(app): State<Shared>) -> ApiResult {
 }
 
 pub async fn clear_queue(State(app): State<Shared>) -> ApiResult {
+    for pid in api_play::auto_ids() {
+        api_play::cancel_auto(&pid);
+    }
     app.pool
         .broadcast("/queue", &json!({"clear": true}))
         .await
@@ -1171,6 +1209,9 @@ pub async fn cancel(State(app): State<Shared>, Body(body): Body) -> ApiResult {
         .ok_or_else(|| bad("缺少 job"))?
         .to_string();
     // 找這件工作所在的那台（工作節點）
+    if api_play::cancel_auto(&job) && app.db.job(&job)?.is_some_and(|row| row["status"] == "done") {
+        return ok(json!({"ok": true}));
+    }
     let c = app.pool.for_job(&job);
     if c.live().running.as_deref() == Some(job.as_str()) {
         c.post("/interrupt", &json!({})).await.map_err(internal)?;

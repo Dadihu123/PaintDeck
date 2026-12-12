@@ -6,7 +6,7 @@ use crate::hub::Hub;
 use crate::py::dumps;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
@@ -142,10 +142,12 @@ pub struct Comfy {
     /// 主節點：繪匣存輸入圖的資料夾（paths.input）。連到的 ComfyUI 讀的 input 不是這裡時（自己開的 ComfyUI 加了
     /// --input-directory／--base-directory、或連到別份安裝），送出被 LoadImage 打回來就從這裡上傳再送（2026-11-14 回報）
     local_input: OnceLock<std::path::PathBuf>,
+    local_output: OnceLock<std::path::PathBuf>,
     /// 已經發現這台 ComfyUI 看不到 local_input：之後每次送出前先上傳輸入圖
     upload_local: std::sync::atomic::AtomicBool,
     /// 遠端節點：運算完成、但有成品沒抓回本機的工作（prompt_id → 原因）。execution_success 看到它就不標完成
     fetch_failed: Mutex<HashMap<String, String>>,
+    cached_nodes: Mutex<HashMap<String, HashSet<String>>>,
 }
 
 impl Comfy {
@@ -189,8 +191,10 @@ impl Comfy {
             live: Mutex::new(Live::default()),
             diagnostics: OnceLock::new(),
             local_input: OnceLock::new(),
+            local_output: OnceLock::new(),
             upload_local: std::sync::atomic::AtomicBool::new(false),
             fetch_failed: Mutex::new(HashMap::new()),
+            cached_nodes: Mutex::new(HashMap::new()),
         })
     }
 
@@ -204,6 +208,7 @@ impl Comfy {
 
     /// 主節點：告訴它繪匣把輸入圖存在哪（見 local_input）
     pub fn set_local_input(&self, dir: &std::path::Path) { let _ = self.local_input.set(dir.to_path_buf()); }
+    pub(crate) fn set_local_output(&self, dir: &std::path::Path) { let _ = self.local_output.set(dir.to_path_buf()); }
 
     /// 節點 id（主節點 main）
     pub fn node_id(&self) -> &str {
@@ -536,6 +541,8 @@ impl Comfy {
                 }
             }
             if self.with_live(|l| std::mem::replace(&mut l.online, false)) {
+                self.cached_nodes.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                self.fetch_failed.lock().unwrap_or_else(|e| e.into_inner()).clear();
                 self.send_online(false);
                 if let Some(store) = self.diagnostics.get() { store.disconnected(); }
             }
@@ -602,18 +609,24 @@ impl Comfy {
                 self.with_live(|l| l.progress = Some(prog.clone()));
                 self.hub.send(json!({"type": "progress", "job": pid, "value": prog["value"], "max": prog["max"]}));
             }
+            "execution_cached" => {
+                if let Some(id) = pid {
+                    self.cached_nodes.lock().unwrap_or_else(|e| e.into_inner()).insert(id, cached_ids(d));
+                }
+            }
             "executed" => {
                 let out = d.get("output").cloned().unwrap_or_else(|| json!({}));
-                if let Err(e) = self.fetch_outputs(&out).await {
+                let cached = pid.as_ref().is_some_and(|id| {
+                    self.cached_nodes.lock().unwrap_or_else(|e| e.into_inner()).get(id)
+                        .is_some_and(|ids| d["node"].as_str().is_some_and(|node| ids.contains(node)))
+                });
+                if let Err(e) = self.collect_output(pid.as_deref(), &out, cached).await {
                     // 運算做完了，但成品沒收齊：記下來，後面的 execution_success 不能把它標成完成
                     let msg = self.fetch_error(pid.as_deref(), &e.0);
                     if let Some(p) = &pid {
-                        self.fetch_failed.lock().unwrap_or_else(|e| e.into_inner()).insert(p.clone(), msg.clone());
+                        self.fetch_failed.lock().unwrap_or_else(|e| e.into_inner()).insert(p.clone(), msg);
                     }
-                    self.finish(pid.as_deref(), "error", Some(msg));
-                    return;
                 }
-                self.store(pid.as_deref(), &out);
             }
             "execution_success" => {
                 let failed = pid.as_deref().and_then(|p| self.fetch_failed.lock().unwrap_or_else(|e| e.into_inner()).remove(p));
@@ -638,11 +651,15 @@ impl Comfy {
         }
     }
 
-    fn store(&self, pid: Option<&str>, output: &Value) {
-        let Some(pid) = pid else { return };
+    async fn collect_output(&self, pid: Option<&str>, output: &Value, cached: bool) -> Result<(), ComfyError> {
+        let Some(pid) = pid else { return Ok(()) };
         let Ok(Some(job)) = self.db.job(pid) else {
-            return; // 不是生圖站送出的任務（例如直接在 ComfyUI 介面跑的）
+            return Ok(());
         };
+        let reuse = cached && job["info"]["gallery_request"] == true;
+        if !reuse {
+            self.fetch_outputs(output).await?;
+        }
         // gifs：Video Combine（VHS）存的影片（自訂影片工作流）
         let saved = ["images", "gifs"].into_iter().flat_map(|k| output[k].as_array().into_iter().flatten());
         for im in saved {
@@ -660,14 +677,26 @@ impl Comfy {
                 continue;
             }
             // 逐檔去重：同一個工作已經收過的檔（斷線前收到一部分）不再推一次
-            match self.db.add_image_with_status(
-                fname,
-                sub,
-                "output",
-                &job["info"],
-                &job["params"],
-                Some(pid),
-            ) {
+            let saved = if reuse {
+                if let Some(root) = self.local_output.get() {
+                    let rel = if sub.is_empty() { fname.to_string() } else { format!("{sub}/{fname}") };
+                    if !join_inside(root, &rel).is_some_and(|path| path.is_file()) {
+                        return Err(ComfyError("快取的原圖檔案已不存在，請換種子重新生成".into()));
+                    }
+                }
+                let linked = self.db.link_cached_image(pid, sub, fname)
+                    .map_err(|err| match err {
+                        rusqlite::Error::QueryReturnedNoRows => ComfyError("快取的原圖已不在圖庫或已被替換，請換種子重新生成".into()),
+                        other => ComfyError(other.to_string()),
+                    })?;
+                if let Some(album) = job["params"]["album"].as_i64() {
+                    self.db.album_add(album, &[linked.0]).map_err(|e| ComfyError(e.to_string()))?;
+                }
+                Ok(linked)
+            } else {
+                self.db.add_image_with_status(fname, sub, "output", &job["info"], &job["params"], Some(pid))
+            };
+            match saved {
                 Ok((_, false)) => {}
                 // 整本上色的原始輸出：只記一筆給背景工作找（跑完就搬走、從圖庫隱藏），不推到網頁的圖庫
                 // 漫畫台修角色的每一格也一樣（2026-11-16）
@@ -686,15 +715,18 @@ impl Comfy {
                         })
                         .unwrap_or(Value::Null);
                     self.hub
-                        .send(json!({"type": "image", "job": pid, "image": image}));
+                        .send(json!({"type": "image", "job": pid, "image": image, "cached": reuse}));
                 }
-                Err(e) => eprintln!("圖片存進圖庫失敗：{e}"),
+                Err(e) => return Err(ComfyError(format!("圖片存進圖庫失敗：{e}"))),
             }
         }
+        Ok(())
     }
 
     fn finish(&self, pid: Option<&str>, status: &str, error: Option<String>) {
         if let Some(p) = pid {
+            self.cached_nodes.lock().unwrap_or_else(|e| e.into_inner()).remove(p);
+            self.fetch_failed.lock().unwrap_or_else(|e| e.into_inner()).remove(p);
             if matches!(self.db.job(p), Ok(Some(_))) {
                 let _ = self.db.set_job(p, status, error.as_deref());
             }
@@ -735,6 +767,9 @@ impl Comfy {
 
     /// 抓圖失敗的訊息：帶節點與遠端工作編號（之後重新連線或到那台 ComfyUI 還找得到）
     fn fetch_error(&self, pid: Option<&str>, e: &str) -> String {
+        if !self.is_remote() || e.starts_with("快取") {
+            return e.to_string();
+        }
         format!("運算完成，但從節點「{}」抓成品回來失敗：{e}（遠端工作編號 {}）", self.node_id(), pid.unwrap_or("?"))
     }
 
@@ -742,10 +777,11 @@ impl Comfy {
     /// 有任何一個輸出抓不回來就不標完成
     async fn collect_history(&self, pid: &str, h: &Value) {
         let mut failed = None;
-        for out in h[pid]["outputs"].as_object().into_iter().flat_map(|o| o.values()) {
-            match self.fetch_outputs(out).await {
-                Ok(()) => self.store(Some(pid), out),
-                Err(e) => failed = failed.or(Some(e.0)),
+        let cached: HashSet<String> = h[pid]["status"]["messages"].as_array().into_iter().flatten()
+            .filter(|event| event[0] == "execution_cached").flat_map(|event| cached_ids(&event[1])).collect();
+        for (node, out) in h[pid]["outputs"].as_object().into_iter().flatten() {
+            if let Err(e) = self.collect_output(Some(pid), out, cached.contains(node)).await {
+                failed.get_or_insert(e.0);
             }
         }
         self.store_history(pid, h, failed.map(|e| self.fetch_error(Some(pid), &e)));
@@ -779,6 +815,10 @@ impl Comfy {
             }
         }
     }
+}
+
+fn cached_ids(data: &Value) -> HashSet<String> {
+    data["nodes"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
 }
 
 fn conn_err(e: reqwest::Error) -> ComfyError {
@@ -1163,6 +1203,44 @@ fn strip_model_passthrough(nodes: &mut Value, cls: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn cached_save_reuses_original_in_live_and_history_results() {
+        use super::*;
+        let db = Arc::new(Db::open(std::path::Path::new(":memory:")).unwrap());
+        let comfy = Comfy::new("http://example.invalid", db.clone(), Hub::new());
+        let params = json!({"mode":"txt2img", "model":"synthetic"});
+        let info = json!({"mode":"txt2img", "seed":42, "gallery_request":true});
+        let output = json!({"images":[{"filename":"result.png", "subfolder":"test", "type":"output"}]});
+        let original = db.add_image("result.png", "test", "output", &info, &params, Some("original")).unwrap();
+        db.run("UPDATE images SET fav=1 WHERE id=?", [original]).unwrap();
+        db.add_job("live", &params, &info).unwrap();
+        comfy.on_json(&json!({"type":"execution_cached", "data":{"prompt_id":"live", "nodes":["9"]}})).await;
+        let executed = json!({"type":"executed", "data":{"prompt_id":"live", "node":"9", "output":output}});
+        comfy.on_json(&executed).await;
+        comfy.on_json(&executed).await;
+        comfy.on_json(&json!({"type":"execution_success", "data":{"prompt_id":"live"}})).await;
+        db.add_job("fast", &params, &info).unwrap();
+        let history = json!({"fast":{"status":{"status_str":"success", "messages":[["execution_cached", {"nodes":["9"]}]]}, "outputs":{"9":output}}});
+        comfy.collect_history("fast", &history).await;
+        comfy.collect_history("fast", &history).await;
+        let summaries = db.jobs_by_ids(&["live", "fast"]).unwrap();
+        assert_eq!(summaries.len(), 2);
+        for job in summaries {
+            assert_eq!(job["status"], "done");
+            assert_eq!(job["images"], json!([{"id":original, "deleted":0}]));
+        }
+        let image = db.image(original).unwrap().unwrap();
+        assert_eq!(image["job"], "original");
+        assert_eq!(image["fav"], 1);
+        assert_eq!(db.generation_outputs("fast").unwrap()[0]["id"], original);
+        assert_eq!(db.q("SELECT id FROM images", []).unwrap().len(), 1);
+        db.add_job("fresh", &params, &info).unwrap();
+        comfy.on_json(&json!({"type":"execution_cached", "data":{"prompt_id":"fresh", "nodes":["3"]}})).await;
+        comfy.on_json(&json!({"type":"executed", "data":{"prompt_id":"fresh", "node":"9", "output":output}})).await;
+        assert_eq!(db.image(original).unwrap().unwrap()["deleted"], 2);
+        assert_ne!(db.generation_outputs("fresh").unwrap()[0]["id"], original);
+    }
+
     #[test]
     fn join_inside_blocks_escapes() {
         use super::join_inside;

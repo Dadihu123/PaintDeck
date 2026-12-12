@@ -25,7 +25,7 @@ export function init() {
   F("jobsStopAll").onclick = async () => {
     if (!confirm("清空佇列並停止目前這張？")) return;
     try { await api("/api/clear_queue", { json: {} }); } catch (e) { return toast("全停失敗：" + e.message, "err"); }
-    (await import("./gen.js")).S.pending.clear();
+    (await import("./gen.js")).clearPending();
     refresh();
   };
   const s = store.get("notify", {});
@@ -146,6 +146,7 @@ function noteProgress(job, value, max) {
 }
 
 function etaOf(j) {
+  if (j.sam3?.state === "detecting") return null;
   const p = prog.get(j.id);
   if (p && p.value > p.v0) {
     const per = (p.t - p.t0) / (p.value - p.v0) / 1000;
@@ -200,7 +201,7 @@ function card(j, qpos) {
   const thumbs = (j.images || []).filter((x) => !x.deleted);
   const c = el("div", { class: `job ${j.status}`, "data-job": j.id },
     el("div", { class: "job-head" },
-      el("span", { class: `badge st-${j.status}` }, STATUS[j.status] + (qpos ? ` 第 ${qpos} 個` : "")),
+      el("span", { class: `badge st-${j.status}` }, j.sam3?.state === "detecting" ? "SAM3 偵測中" : STATUS[j.status] + (qpos ? ` 第 ${qpos} 個` : "")),
       el("span", { class: "muted sm" }, `${modeName[s.mode] || s.mode || ""}・${(s.model || "").replace(/\.safetensors$/, "")}・${s.width || "?"}×${s.height || "?"}`),
       nodeTag(j) ? el("span", { class: "nodes-tag" }, nodeTag(j)) : null,
       el("span", { class: "grow" }),
@@ -208,6 +209,7 @@ function card(j, qpos) {
     el("div", { class: "job-prompt", title: s.prompt }, s.idea ? `💡 ${s.idea}` : s.prompt || "（沒有提示詞）"),
     j.status === "running" ? el("div", { class: "job-prog" }, el("div", { class: "bar" }, el("div")), el("span", { class: "sm muted job-eta" })) : null,
     j.error ? el("div", { class: "job-err" }, j.error) : null,
+    j.status === "done" && j.sam3?.error ? el("div", { class: "job-err" }, `自動修臉：${j.sam3.error}`) : null,
     thumbs.length ? el("div", { class: "job-thumbs" }, thumbs.map((t) => el("img", { src: galleryThumbUrl(t.id), alt: "", loading: "lazy", onclick: () => openImg(t.id) }))) : null,
     el("div", { class: "row gap wrap job-acts" },
       ["queued", "running"].includes(j.status) ? el("button", { class: "btn sm danger", onclick: () => cancel(j) }, "取消") : null,
@@ -220,6 +222,7 @@ function card(j, qpos) {
 }
 
 function timeText(j) {
+  if (j.cached) return "沿用快取原圖";
   if (j.status === "done" && j.started && j.finished) return `花了 ${fmtSecs(j.finished - j.started)}`;
   const d = new Date(j.created * 1000);
   return d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString(document.documentElement.lang, { hour: "2-digit", minute: "2-digit" }) : d.toLocaleDateString(document.documentElement.lang);
@@ -230,6 +233,7 @@ export function paintProgress(c, id) {
   const e = etaOf(j);
   const bar = c.querySelector(".job-prog .bar > div"), t = c.querySelector(".job-eta");
   if (!bar) return;
+  if (j.sam3?.state === "detecting") { t.textContent = "SAM3 正在找臉…"; return; }
   bar.style.width = e ? `${Math.round(e.pct * 100)}%` : "0";
   t.textContent = e ? `${Math.round(e.pct * 100)}%` + (e.stage ? `（第 ${e.stage + 1} 段）` : "") + (e.left != null ? `・約剩 ${fmtSecs(e.left)}` : "") : "載入模型中…";
 }
@@ -243,8 +247,7 @@ async function retry(j, newSeed) {
   try {
     const r = await api("/api/jobs/retry", { json: { job: j.id, new_seed: newSeed } });
     const gen = await import("./gen.js");
-    for (const x of r.jobs) gen.S.pending.set(x.job, { seed: x.seed });
-    gen.renderStrip();
+    gen.trackJobs(r.jobs, undefined, j.params?.sam3_auto);
     toast(newSeed ? `已換種子重新送出（${r.jobs[0]?.seed}）` : "已重新送出", "ok");
   } catch (e) { toast("無法重新送出：" + e.message, "err"); }
   refresh();

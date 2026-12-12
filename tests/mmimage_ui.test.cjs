@@ -45,9 +45,9 @@ test("生成頁把單張 SnapRef 的強度、模式與輸出尺寸送進請求",
     promptsec: { forModel: t => t }, refs: { get: () => [{ name: "character.png", strength: 0 }], check: () => null },
     viewsrc: { inputRevision: () => 0 }, layOn: () => false, editOn: () => false, lk: { withLocked: t => t },
     api: async (url, body) => { requests.push({ url, ...body.json }); return { jobs: [{ job: "fake", seed: 1 }] }; },
-    renderStrip() {}, promptx: { remember() {} }, toast: message => assert.fail(message)
+    trackJobs() {}, promptx: { remember() {} }, toast: message => assert.fail(message)
   };
-  const functions = ["effectiveMode", "collectParams", "generate"].map(name =>
+  const functions = ["effectiveMode", "collectParams", "setAutoDetail", "generate"].map(name =>
     gen.match(new RegExp("(?:async )?function " + name + "\\([\\s\\S]*?\\n\\}"))[0]);
   await vm.runInNewContext(functions.join("\n") + "\ngenerate()", ctx);
   assert.equal(requests.length, 1);

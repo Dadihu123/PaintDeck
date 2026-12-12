@@ -263,6 +263,7 @@ impl Db {
         }
         con.execute_batch(
             "CREATE INDEX IF NOT EXISTS images_created ON images(created DESC);
+             CREATE INDEX IF NOT EXISTS images_job ON images(job);
              CREATE UNIQUE INDEX IF NOT EXISTS images_active_file
              ON images(subfolder, filename) WHERE deleted=0;",
         )?;
@@ -383,17 +384,28 @@ impl Db {
 
     /// 最近的任務（任務面板用），附上摘要和產生的圖
     pub fn jobs(&self, limit: i64) -> DbResult<Vec<Row>> {
-        let mut rows = self.q("SELECT * FROM jobs ORDER BY created DESC LIMIT ?", [limit])?;
+        let rows = self.q("SELECT * FROM jobs ORDER BY created DESC LIMIT ?", [limit])?;
+        self.job_summaries(rows)
+    }
+
+    pub(crate) fn jobs_by_ids(&self, ids: &[&str]) -> DbResult<Vec<Row>> {
+        let sql = format!("SELECT * FROM jobs WHERE id IN ({}) ORDER BY created DESC", qmarks(ids.len()));
+        self.job_summaries(self.q(&sql, params_from_iter(ids))?)
+    }
+
+    fn job_summaries(&self, mut rows: Vec<Row>) -> DbResult<Vec<Row>> {
         if rows.is_empty() {
             return Ok(rows);
         }
         let ids: Vec<Sql> = rows.iter().map(|r| to_sql(r.get("id"))).collect();
         let mut imgs: HashMap<String, Vec<Value>> = HashMap::new();
+        let marks = qmarks(ids.len());
         let sql = format!(
-            "SELECT id, job, deleted FROM images WHERE job IN ({}) ORDER BY id",
-            qmarks(ids.len())
+            "SELECT id, job, deleted FROM images WHERE job IN ({marks}) \
+             UNION ALL SELECT i.id, j.id, i.deleted FROM jobs j, json_each(j.info,'$.cached_images') c \
+             JOIN images i ON i.id=c.value WHERE j.id IN ({marks}) ORDER BY 1"
         );
-        for r in self.q(&sql, params_from_iter(ids))? {
+        for r in self.q(&sql, params_from_iter(ids.iter().chain(&ids)))? {
             imgs.entry(key_of(&r["job"]))
                 .or_default()
                 .push(json!({"id": r["id"], "deleted": r["deleted"]}));
@@ -417,6 +429,12 @@ impl Db {
             let images = imgs.remove(&key_of(&r["id"])).unwrap_or_default();
             r.insert("params".into(), p);
             r.insert("summary".into(), summary);
+            if let Some(result) = info.get("sam3") {
+                r.insert("sam3".into(), result.clone());
+            }
+            if info["cached_images"].as_array().is_some_and(|ids| !ids.is_empty()) {
+                r.insert("cached".into(), json!(true));
+            }
             r.remove("info");
             r.insert("images".into(), Value::Array(images));
         }
@@ -483,6 +501,32 @@ impl Db {
             self.album_add(a, &[r.0])?;
         }
         Ok(r)
+    }
+
+    pub(crate) fn link_cached_image(&self, pid: &str, subfolder: &str, filename: &str) -> DbResult<(i64, bool)> {
+        let con = self.lock();
+        let id: i64 = con.query_row(
+            "SELECT i.id FROM images i JOIN jobs j ON j.id=?1 WHERE i.deleted=0 AND i.subfolder=?2 AND i.filename=?3 \
+             AND i.mode IS json_extract(j.info,'$.mode') AND i.seed IS json_extract(j.info,'$.seed') \
+             AND json_extract(i.params,'$.model') IS json_extract(j.params,'$.model')",
+            params![pid, subfolder, filename],
+            |row| row.get(0),
+        )?;
+        let changed = con.execute(
+            "UPDATE jobs SET info=json_insert(info,'$.cached_images',json('[]'),'$.cached_images[#]',?1) \
+             WHERE id=?2 AND NOT EXISTS (SELECT 1 FROM json_each(jobs.info,'$.cached_images') WHERE value=?1) \
+             AND NOT EXISTS (SELECT 1 FROM images WHERE id=?1 AND job=?2)",
+            params![id, pid],
+        )?;
+        Ok((id, changed != 0))
+    }
+
+    pub(crate) fn generation_outputs(&self, pid: &str) -> DbResult<Vec<Row>> {
+        self.q(
+            "SELECT id, subfolder, filename FROM images WHERE deleted=0 AND (job=?1 OR id IN \
+             (SELECT value FROM jobs, json_each(jobs.info,'$.cached_images') WHERE jobs.id=?1)) ORDER BY id",
+            [pid],
+        )
     }
 
     fn insert_image(
@@ -1084,6 +1128,24 @@ fn columns(con: &Connection, table: &str) -> DbResult<HashSet<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_output_cannot_resurrect_or_replace_another_image() {
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        let params = json!({"model":"synthetic"});
+        let info = json!({"mode":"txt2img", "seed":42});
+        let original = db.add_image("test.png", "", "output", &info, &params, Some("first")).unwrap();
+        db.add_job("second", &params, &info).unwrap();
+        assert_eq!(db.link_cached_image("second", "", "test.png").unwrap(), (original, true));
+        assert_eq!(db.link_cached_image("second", "", "test.png").unwrap(), (original, false));
+        db.run("UPDATE images SET deleted=1 WHERE id=?", [original]).unwrap();
+        assert!(db.generation_outputs("second").unwrap().is_empty());
+        assert!(db.link_cached_image("second", "", "test.png").is_err());
+        let other = db.add_image("test.png", "", "output", &info, &json!({"model":"other"}), Some("third")).unwrap();
+        assert!(db.link_cached_image("second", "", "test.png").is_err());
+        assert_eq!(db.image(other).unwrap().unwrap()["deleted"], 0);
+        assert_eq!(db.jobs_by_ids(&["second"]).unwrap()[0]["images"], json!([{"id":original,"deleted":1}]));
+    }
 
     #[test]
     fn hub_files_round_trip() {

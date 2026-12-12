@@ -541,6 +541,7 @@ impl Pool {
 
     /// start＝要不要開每台的 websocket（測試不開，用 set_live_for_test 設狀態）
     pub fn build(main: Arc<Comfy>, db: Arc<crate::db::Db>, hub: crate::hub::Hub, data: &Path, input: &Path, output: &Path, start: bool) -> Pool {
+        main.set_local_output(output);
         let p = Pool {
             start,
             main,
@@ -647,6 +648,7 @@ impl Pool {
             let remote = (n.kind == "remote").then(|| (self.input.clone(), self.output.clone()));
             let info = NodeInfo { id: n.id.clone(), tag: tag_of(&n.id).unwrap_or_else(|| n.id.clone()), remote };
             let c = Comfy::new_node(&eff_url, self.db.clone(), self.hub.clone(), Some(info), n.token.as_deref());
+            c.set_local_output(&self.output);
             if self.start && tokio::runtime::Handle::try_current().is_ok() {
                 c.start();
             }
