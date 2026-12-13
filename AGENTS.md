@@ -24,12 +24,9 @@
 - 要驗證畫面／流程時自己生成合成素材（純色、格線 PNG），**用完刪掉**；圖庫刪除走 `DELETE /api/image/<id>`。
 - 唯一例外：使用者明確指名要對某張圖做事。
 
-## 3. GH_TOKEN 與「push 就編譯」
+## 3. 推送、CI 與 Windows 打包
 
-- 金鑰只存在 `HKCU\Environment` 的 `GH_TOKEN`，shell 不繼承：
-  ```bash
-  export GH_TOKEN=$(reg.exe query 'HKCU\Environment' //v GH_TOKEN | grep -oE 'ghp_[A-Za-z0-9]+' | head -1)
-  ```
+- AI 不擷取登錄檔或列印環境變數。
 - `origin` 才是 `Dadihu123/PaintDeck`（預設 remote 會解析到 `upstream` → 404）：
   **`git push origin main`，`gh` 一律加 `-R Dadihu123/PaintDeck`。**
 - push 到 `main` → 自動跑 `.github/workflows/ci.yml`：`cargo clippy --all-targets -- -D warnings` +
