@@ -69,9 +69,17 @@ test('不再重複提示：切底模的 toast 拿掉，送出過濾與選擇器�
   assert.doesNotMatch(src, /清單裡有 \$\{off\} 個 LoRA 不適用/);
   assert.match(src, /if \(\(S\.family && S\.family !== f\) \|\| wfChanged\) renderLoras\(\);/);
   // 送出時照舊只帶可用的（後端只收這些）
-  assert.match(src, /loras: S\.loras\.filter\(\(l\) => l\.enabled && !mismatch\(l\)\)\.map\(\(l\) => \(\{ name: l\.name, strength: l\.strength \}\)\)/);
+  assert.match(src, /loras: S\.loras\.filter\(\(l\) => l\.enabled && !mismatch\(l\)\)\.map\(loraParams\)/);
   // 選擇器只列能用的：pickerFam 沒被改
   assert.match(src, /const pickerFam = \(\) => \(fam\(\) !== "custom" \? fam\(\) : wfFam\(\) \? \(l\) => !l\.family \|\| l\.family === "other" \|\| l\.family === wfFam\(\) : null\);/);
   // 觸發詞也只收能用的
   assert.match(src, /for \(const l of S\.loras\) if \(l\.enabled && !mismatch\(l\)\)/);
+});
+
+test('主模型強度保留完整範圍，SDXL 另外保留單獨設定的 CLIP 權重', () => {
+  const source = src.match(/function loraParams\([\s\S]*?\n\}/)[0];
+  const params = family => new Function('fam', `${source}\nreturn loraParams;`)(() => family);
+  const lora = { name: 'synthetic', strength: -8, strength_clip: 0, enabled: true };
+  assert.deepEqual(params('anima')(lora), { name: 'synthetic', strength: -8 });
+  assert.deepEqual(params('sdxl')(lora), { name: 'synthetic', strength: -8, strength_clip: 0 });
 });

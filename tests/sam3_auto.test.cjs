@@ -93,6 +93,7 @@ test("舊版服務只觸發一次前端修臉和 Steppe，使用送出時的設�
   controls.steppeOn = { checked: true };
   const original = { id: 4, job: "base", mode: "txt2img" };
   ui.trackJobs([{ job: "base" }], null, { enabled: true, denoise: 0.55 });
+  controls.steppeOn.checked = false;
   controls.autoDetail.checked = false;
   controls.detailDenoise.value = "0.2";
   ui.onImage("base", original);
@@ -102,6 +103,29 @@ test("舊版服務只觸發一次前端修臉和 Steppe，使用送出時的設�
   assert.equal(state.pending.size, 0);
   assert.deepEqual(legacy, [[original, "face", true, 0.55]]);
   assert.deepEqual(steppe, [4]);
+});
+
+test("後端已在生成圖內執行 Steppe 時，不另外送放大或前端修臉", () => {
+  const { ui, controls, steppe, legacy } = fixture();
+  ui.app.state.steppe_inline = true;
+  controls.steppeOn = { checked: true };
+  ui.trackJobs([{ job: "inline", sam3: true }], 7, { enabled: true, denoise: 0.55 });
+  ui.onImage("inline", { id: 15, job: "inline", mode: "txt2img" });
+  assert.deepEqual(steppe, []);
+  assert.deepEqual(legacy, []);
+});
+
+test("全停回應晚到不會移除之後送出的任務", () => {
+  const { ui, state, controls } = fixture();
+  ui.trackJobs([{ job: "before" }]);
+  const before = new Set(state.pending.keys());
+  ui.trackJobs([{ job: "after" }]);
+  state.running = "after";
+  controls.liveBadge.hidden = false;
+  ui.clearPending(before);
+  assert.deepEqual([...state.pending.keys()], ["after"]);
+  assert.equal(state.running, "after");
+  assert.equal(controls.liveBadge.hidden, false);
 });
 
 test("查詢以任務編號分批，面板只列出最近的任務時不會清掉較早的等待卡", async () => {

@@ -467,11 +467,17 @@ pub struct Graph {
     pub nodes: Map<String, Value>,
     n: usize,
     clip: Option<Ref>,
+    clip_name: Option<String>,
     vae: Option<Ref>,
     /// MOSS 用 4B 文字編碼器（params.moss_te＝"4b"）
     moss_4b: bool,
     /// MiniMax H3 Image 指定文字編碼器（params.mm_te，空白用 crate::h3::TE）
     mm_te: Option<String>,
+    /// 生成頁選的模型的家族（switch_family 不會改它）：使用者指定的 VAE、shift 只套在這個家族上，
+    /// 一鍵脫衣這種中途換家族的流程，換過去的那段照各家族預設
+    home: String,
+    /// 使用者指定的 VAE（params.vae，空白＝照家族預設）
+    vae_name: Option<String>,
 }
 
 impl Graph {
@@ -481,9 +487,12 @@ impl Graph {
             nodes: Map::new(),
             n: 0,
             clip: None,
+            clip_name: None,
             vae: None,
             moss_4b: false,
             mm_te: None,
+            home: family.into(),
+            vae_name: None,
         }
     }
     fn q(&self) -> bool {
@@ -532,22 +541,23 @@ impl Graph {
     }
     fn clip(&mut self) -> Ref {
         if self.clip.is_none() {
+            let custom = self.clip_name.clone().filter(|_| self.family == self.home);
             let c = if self.q() {
                 self.add(
                     "CLIPLoader",
-                    json!({"clip_name": QWEN21_TE, "type": "qwen_image", "device": "default"}),
+                    json!({"clip_name": custom.as_deref().unwrap_or(QWEN21_TE), "type": "qwen_image", "device": "default"}),
                 )
             } else if self.moss() && self.moss_4b {
                 self.add("AnimaMOSS4BCLIPLoader", json!({"clip_name": MOSS_TE_4B, "adapter_name": MOSS_4B_ADAPTER}))
             } else if self.moss() {
                 self.add(
                     "CLIPLoader",
-                    json!({"clip_name": MOSS_TE, "type": "moss_image", "device": "default"}),
+                    json!({"clip_name": custom.as_deref().unwrap_or(MOSS_TE), "type": "moss_image", "device": "default"}),
                 )
             } else if self.krea2() {
                 self.add(
                     "CLIPLoader",
-                    json!({"clip_name": KREA2_TE, "type": "krea2", "device": "default"}),
+                    json!({"clip_name": custom.as_deref().unwrap_or(KREA2_TE), "type": "krea2", "device": "default"}),
                 )
             } else if self.mmimage() {
                 let te = self.mm_te.as_deref().filter(|s| !s.is_empty()).unwrap_or(crate::h3::TE);
@@ -558,15 +568,24 @@ impl Graph {
             } else {
                 self.add(
                     "CLIPLoader",
-                    json!({"clip_name": CLIP, "type": "stable_diffusion", "device": "default"}),
+                    json!({"clip_name": custom.as_deref().unwrap_or(CLIP), "type": "stable_diffusion", "device": "default"}),
                 )
             };
             self.clip = Some(c);
         }
         self.clip.clone().unwrap()
     }
+    /// 使用者指定的 VAE（只在生成頁選的那個家族）
+    fn user_vae(&self) -> Option<String> {
+        self.vae_name.clone().filter(|_| self.family == self.home)
+    }
     fn vae(&mut self) -> Ref {
         if self.vae.is_none() {
+            if let Some(v) = self.user_vae() {
+                let r = self.add("VAELoader", json!({"vae_name": v}));
+                self.vae = Some(r);
+                return self.vae.clone().unwrap();
+            }
             let name = if self.q() {
                 QWEN21_VAE
             } else if self.moss() {
@@ -630,8 +649,40 @@ impl Graph {
             return mask.clone();
         }
         let img = self.add("MaskToImage", json!({"mask": mask}));
-        let img = self.add("ImageBlur", json!({"image": img, "blur_radius": radius, "sigma": f64::max(0.5, radius as f64 / 2.0)}));
+        // ImageBlur 的 sigma 上限 10、半徑上限 31。高斯模糊疊加時變異數相加。
+        let sigma = radius.min(64) as f64 / 2.0;
+        let passes = (sigma / 10.0).powi(2).ceil() as u32;
+        let per_pass = sigma / (passes as f64).sqrt();
+        let mut img = img;
+        for _ in 0..passes {
+            img = self.add("ImageBlur", json!({
+                "image": img, "blur_radius": (2.0 * per_pass).ceil() as i64, "sigma": per_pass
+            }));
+        }
         self.add("ImageToMask", json!({"image": img, "channel": "red"}))
+    }
+}
+
+#[test]
+fn mask_blur_respects_node_limits() {
+    for radius in [-1, 0, 1, 12, 20, 21, 31, 48, 64, i64::MAX] {
+        let mut g = Graph::new("anima");
+        let input = json!(["mask", 0]);
+        let output = g.mask_blur(&input, radius);
+        if radius <= 0 {
+            assert_eq!(input, output);
+            assert!(g.nodes.is_empty());
+            continue;
+        }
+        let mut variance = 0.0;
+        for node in g.nodes.values().filter(|n| n["class_type"] == "ImageBlur") {
+            let args = &node["inputs"];
+            let sigma = args["sigma"].as_f64().unwrap();
+            assert!((0.1..=10.0).contains(&sigma));
+            assert!((1..=31).contains(&args["blur_radius"].as_i64().unwrap()));
+            variance += sigma * sigma;
+        }
+        assert!((variance.sqrt() - radius.min(64) as f64 / 2.0).abs() < 1e-8);
     }
 }
 
@@ -820,7 +871,8 @@ fn model_chain(g: &mut Graph, p: &Value, lll: Vec<Lllite>) -> Ref {
             m = g.add("SnapRefMoss", kw);
         }
         // 原生 MOSS 的時間步倍率是 1：不能用 ModelSamplingSD3（它固定乘 1000，2026-10-17 實測整張變雜訊），AuraFlow 這個是倍率 1
-        m = g.add("ModelSamplingAuraFlow", json!({"model": m, "shift": MOSS_SHIFT}));
+        let sh = user_shift(g, p).unwrap_or(MOSS_SHIFT);
+        m = g.add("ModelSamplingAuraFlow", json!({"model": m, "shift": sh}));
         // 官方：負面那一路跳過第 22 層（CFG 1 時沒有負面那一路，不用接）
         if f(p.get("cfg"), 0.0) > 1.0 {
             m = g.add(
@@ -836,6 +888,8 @@ fn model_chain(g: &mut Graph, p: &Value, lll: Vec<Lllite>) -> Ref {
                 );
             }
         }
+    } else if let Some(sh) = user_shift(g, p) {
+        m = g.add("ModelSamplingAuraFlow", json!({"model": m, "shift": sh}));
     }
     // Qwen 2.1 的 KV 快取（comfy-core 0.36 起，實驗性節點）：改圖在記憶體吃緊時明顯加速、int8 把快取砍半而
     // 精度幾乎不掉；參考工作流的每一組都掛著它。要不要接、用哪種精度由 params.qwen_cache 決定（沒帶＝不接，
@@ -851,24 +905,46 @@ fn model_chain(g: &mut Graph, p: &Value, lll: Vec<Lllite>) -> Ref {
     m
 }
 
+/// 生成頁「進階」的 shift（params.shift，空白＝模型預設）：只在 Anima／Qwen 2.1／MOSS／Krea 2／MiniMax H3 Image、
+/// 而且是生成頁選的那個家族才接。一律用 ModelSamplingAuraFlow（倍率 1 的線性 shift）：
+/// Anima、MOSS、H3 Image 本來就是這種取樣（ComfyUI 預設 shift 3／5／1）；Qwen 2.1、Krea 2 原本是 Flux 式時間偏移 mu，
+/// 線性 shift＝e^mu 時兩邊算出來的 sigma 一樣（預設約 1.99、3.16），所以同一個數字在每個家族意思都一樣
+fn user_shift(g: &Graph, p: &Value) -> Option<f64> {
+    let sh = p.get("shift").and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0)?;
+    let ok = matches!(g.family.as_str(), "anima" | "qwen21" | "moss" | "krea2") || g.mmimage();
+    (ok && g.family == g.home).then_some(sh.min(100.0))
+}
+
 /// SDXL：CheckpointLoaderSimple 一次給 MODEL／CLIP／VAE；LoRA 用 LoraLoader（連文字編碼器一起套，跟 A1111 一樣）。
-/// clip skip 不用另外接：ComfyUI 的 SDXL 兩顆 CLIP 本來就取倒數第二層（等於 A1111 的 clip skip 2）
+/// 沒指定層數時保留 checkpoint 原本的編碼方式。外接雙編碼器要先接 LoRA 再選層。
 fn sdxl_chain(g: &mut Graph, p: &Value) -> Ref {
     let ck = g.add("CheckpointLoaderSimple", json!({"ckpt_name": p.get("model")}));
     let (mut m, mut clip) = (ck.clone(), Graph::slot(&ck, 1));
-    g.vae = Some(Graph::slot(&ck, 2));
+    if let (Some(l), Some(big)) = (p["clip_name"].as_str(), p["clip_name2"].as_str()) {
+        if !l.is_empty() && g.family == g.home {
+            clip = g.add("DualCLIPLoader", json!({"clip_name1": l, "clip_name2": big, "type": "sdxl"}));
+        }
+    }
+    g.vae = Some(match g.user_vae() {
+        Some(v) => g.add("VAELoader", json!({"vae_name": v})),
+        None => Graph::slot(&ck, 2),
+    });
     if let Some(Value::Array(ls)) = p.get("loras") {
         for l in ls {
             let enabled = l.get("enabled").map(|v| truthy(Some(v))).unwrap_or(true);
             let st = f(l.get("strength"), 1.0);
-            if enabled && st != 0.0 {
+            let text = f(l.get("strength_clip"), st);
+            if enabled && (st != 0.0 || text != 0.0) {
                 let lo = g.add(
                     "LoraLoader",
-                    json!({"model": m, "clip": clip, "lora_name": l.get("name"), "strength_model": st, "strength_clip": st}),
+                    json!({"model": m, "clip": clip, "lora_name": l.get("name"), "strength_model": st, "strength_clip": text}),
                 );
                 (m, clip) = (lo.clone(), Graph::slot(&lo, 1));
             }
         }
+    }
+    if let Some(skip) = p["clip_skip"].as_i64().filter(|_| g.family == g.home) {
+        clip = g.add("CLIPSetLastLayer", json!({"clip": clip, "stop_at_clip_layer": -skip}));
     }
     g.clip = Some(clip);
     m
@@ -1039,7 +1115,7 @@ fn moss_control(g: &mut Graph, p: &Value, pos: Ref, neg: Ref, w: i64, h: i64) ->
                 let bl = g.add("ImageBlur", json!({"image": src, "blur_radius": 15, "sigma": 6.0}));
                 g.add("ImageQuantize", json!({"image": bl, "colors": i(c.get("colors"), 8).clamp(2, 32), "dither": "none"}))
             });
-            (json!({"strength": f(c.get("strength"), 1.0), "start_percent": 0.0, "end_percent": f(c.get("end"), 0.8)}), depth, color)
+            (json!({"strength": f(c.get("strength"), 1.0), "start_percent": f(c.get("start"), 0.0), "end_percent": f(c.get("end"), 1.0)}), depth, color)
         }
         (None, Some(file)) => {
             let li = g.add("LoadImage", json!({"image": format!("{POSE_INPUT}/{file}")}));
@@ -1248,6 +1324,48 @@ fn face_detail(g: &mut Graph, p: &Value, image: Ref, model: &Ref, pos: &Ref, neg
     )
 }
 
+/// 生成後直接走 Steppe 潛空間一步放大（免 VAEDecode→VAEEncode，圖庫只存最終 2x/4x 大圖）。
+/// 僅支援與 Steppe 權重同款 VAE 的家族：Anima／Qwen 2.1／Krea 2（Wan 2.1 VAE）與 MOSS（FLUX.2 VAE）。
+fn steppe_latent(g: &mut Graph, lat: Ref, p: &Value, seed: i64, w: i64, h: i64) -> (Ref, i64, i64, bool) {
+    let empty = json!({});
+    let st = p.get("steppe").filter(|v| truthy(Some(v))).unwrap_or(&empty);
+    if !truthy(st.get("enabled"))
+        || !matches!(g.family.as_str(), "anima" | "qwen21" | "krea2" | "moss")
+    {
+        return (lat, w, h, false);
+    }
+    let steppe_model = if g.family == "moss" {
+        "steppe_flux_2_200M_1step.safetensors"
+    } else {
+        "steppe_wan_2_1_200M_1step.safetensors"
+    };
+    let sc = f(st.get("scale"), 2.0);
+    let passes: i64 = if sc >= 3.5 { 2 } else { 1 };
+    let mult = if passes == 2 { 4 } else { 2 };
+    let hff = f(st.get("hff"), 0.9).clamp(-1.0, 1.0);
+    let loader = g.add(
+        "SteppeLoadUpscaler",
+        json!({"model_name": steppe_model, "dtype": "auto", "compile": false}),
+    );
+    let mut cur = lat;
+    for pass in 0..passes {
+        cur = g.add(
+            "SteppeUpscaleLatent",
+            json!({
+                "upscaler": loader,
+                "latent": cur,
+                "spatial": true,
+                "temporal": false,
+                "hff": hff,
+                "guidance": 1.0,
+                "steps": 0,
+                "seed": seed.wrapping_add(pass),
+            }),
+        );
+    }
+    (cur, w * mult, h * mult, true)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn hires(
     g: &mut Graph,
@@ -1297,13 +1415,17 @@ fn hires(
     );
     let img = g.scale(&img, ww, hh, "disabled", "lanczos");
     let lat = g.encode(&img, ww, hh);
+    let mut pass = p.clone();
+    if let Some(cfg) = hf["cfg"].as_f64() {
+        pass["cfg"] = json!(cfg.clamp(1.0, 15.0));
+    }
     let smp = sample(
         g,
         model,
         pos,
         neg,
         &lat,
-        p,
+        &pass,
         seed + 1,
         f(hf.get("denoise"), 0.4),
         hf.get("steps"),
@@ -1603,7 +1725,38 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
     let step = if q || mm { 32 } else { 16 };
     let mut g = Graph::new(&fam);
     g.moss_4b = s(p.get("moss_te"), "") == "4b";
+    for field in ["clip_name", "clip_name2", "vae", "mm_te"] {
+        if let Some(name) = p[field].as_str().filter(|v| !v.is_empty()) {
+            if name.contains([':', '\0']) || name.split(['/', '\\']).any(|part| matches!(part, "" | "." | "..")) {
+                return err("編碼器或 VAE 請選用 ComfyUI 清單中的相對檔名");
+            }
+        }
+    }
+    g.clip_name = p["clip_name"].as_str().filter(|v| !v.is_empty()).map(str::to_owned);
+    let second = p["clip_name2"].as_str().filter(|v| !v.is_empty());
+    if fam == "sdxl" {
+        if g.clip_name.is_some() != second.is_some() || (second.is_some() && second == g.clip_name.as_deref()) {
+            return err("SDXL 外接編碼器需要兩個不同的檔案，請分別選 CLIP-L 和 CLIP-G");
+        }
+        if !p["clip_skip"].is_null() && !matches!(p["clip_skip"].as_i64(), Some(1..=12)) {
+            return err("SDXL 的 CLIP Skip 請填 1 到 12 的整數，或留白");
+        }
+    } else if second.is_some() || !p["clip_skip"].is_null() {
+        return err("只有 SDXL 支援雙編碼器與 CLIP Skip");
+    } else if g.clip_name.is_some() && (mm || (fam == "moss" && g.moss_4b)) {
+        return err("此模式使用專用文字編碼器，請清除額外的 CLIP 選擇");
+    }
+    let check_range = |c: &Value| {
+        let (start, end) = (f(c.get("start"), 0.0), f(c.get("end"), 1.0));
+        !truthy(c.get("enabled")) || (start >= 0.0 && start < end && end <= 1.0)
+    };
+    let control = &p["control"];
+    if (fam == "anima" && !control.as_array().map_or_else(|| check_range(control), |cs| cs.iter().all(check_range)))
+        || (fam == "moss" && !check_range(&p["moss_control"])) {
+        return err("構圖控制的起點必須早於結束點，範圍為 0 到 1");
+    }
     g.mm_te = p["mm_te"].as_str().filter(|s| !s.is_empty()).map(str::to_string);
+    g.vae_name = p["vae"].as_str().filter(|s| !s.is_empty()).map(str::to_string);
     let inp = |name: &Value| input_dir.join(name.as_str().unwrap_or(""));
     let empty = json!({});
 
@@ -1657,8 +1810,13 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
                 None,
                 (w0, h0),
             );
-            let im = g.decode(&smp, w0, h0);
-            (img, w, h) = hires(&mut g, im, p, &model, &pos, &neg, seed, w0, h0, lay.as_ref(), &negative);
+            let (smp, w1, h1, stepped) = steppe_latent(&mut g, smp, p, seed, w0, h0);
+            let im = g.decode(&smp, w1, h1);
+            (img, w, h) = if stepped {
+                (face_detail(&mut g, p, im, &model, &pos, &neg, seed), w1, h1)
+            } else {
+                hires(&mut g, im, p, &model, &pos, &neg, seed, w0, h0, lay.as_ref(), &negative)
+            };
         }
         "img2img" if g.mmimage() => (img, w, h) = mmimage_graph(&mut g, p, input_dir, "img2img", &prompt, seed)?,
         "img2img" => {
@@ -1726,8 +1884,13 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
                 None,
                 (w0, h0),
             );
-            let im = g.decode(&smp, w0, h0);
-            (img, w, h) = hires(&mut g, im, p, &model, &pos, &neg, seed, w0, h0, lay.as_ref(), &negative);
+            let (smp, w1, h1, stepped) = steppe_latent(&mut g, smp, p, seed, w0, h0);
+            let im = g.decode(&smp, w1, h1);
+            (img, w, h) = if stepped {
+                (face_detail(&mut g, p, im, &model, &pos, &neg, seed), w1, h1)
+            } else {
+                hires(&mut g, im, p, &model, &pos, &neg, seed, w0, h0, lay.as_ref(), &negative)
+            };
         }
         "inpaint" | "outpaint" => {
             // 擴圖＝局部重繪的特例：ImagePadForOutpaint 把畫布往外補灰、外圈當遮罩（往原圖內羽化），整張重畫遮罩那圈
@@ -1965,9 +2128,11 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
                 inputs[format!("strength{suffix}")] = json!(strength);
             }
             let model = g.add("SnapRefSimple", inputs);
-            (w, h) = (snap(f(p.get("width"), 0.0), step, 256), snap(f(p.get("height"), 0.0), step, 256));
-            let (pos, neg, lat) = (g.text(&prompt), g.text(&negative), g.empty_latent(w, h));
-            let samples = sample(&mut g, &model, &pos, &neg, &lat, p, seed, 1.0, None, (w, h));
+            let (w0, h0) = (snap(f(p.get("width"), 0.0), step, 256), snap(f(p.get("height"), 0.0), step, 256));
+            let (pos, neg, lat) = (g.text(&prompt), g.text(&negative), g.empty_latent(w0, h0));
+            let samples = sample(&mut g, &model, &pos, &neg, &lat, p, seed, 1.0, None, (w0, h0));
+            let (samples, w1, h1, _) = steppe_latent(&mut g, samples, p, seed, w0, h0);
+            (w, h) = (w1, h1);
             img = g.decode(&samples, w, h);
         }
         "multiref" if g.moss() => {
@@ -1976,9 +2141,11 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
                 return err(format!("MOSS 的角色參考（SnapRef）需要 1～{SNAPREF_MOSS_MAX} 張同一個角色的參考圖"));
             }
             let model = model_chain(&mut g, p, vec![]);
-            (w, h) = (snap(f(p.get("width"), 0.0), step, 256), snap(f(p.get("height"), 0.0), step, 256));
-            let (pos, neg, lat) = (g.text(&prompt), g.text(&negative), g.empty_latent(w, h));
-            let samples = sample(&mut g, &model, &pos, &neg, &lat, p, seed, 1.0, None, (w, h));
+            let (w0, h0) = (snap(f(p.get("width"), 0.0), step, 256), snap(f(p.get("height"), 0.0), step, 256));
+            let (pos, neg, lat) = (g.text(&prompt), g.text(&negative), g.empty_latent(w0, h0));
+            let samples = sample(&mut g, &model, &pos, &neg, &lat, p, seed, 1.0, None, (w0, h0));
+            let (samples, w1, h1, _) = steppe_latent(&mut g, samples, p, seed, w0, h0);
+            (w, h) = (w1, h1);
             img = g.decode(&samples, w, h);
         }
         "multiref" if g.mmimage() => (img, w, h) = mmimage_graph(&mut g, p, input_dir, "multiref", &prompt, seed)?,
@@ -2039,8 +2206,9 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
                 None,
                 (w0, h0),
             );
-            img = g.decode(&smp, w0, h0);
-            (w, h) = (w0, h0);
+            let (smp, w1, h1, _) = steppe_latent(&mut g, smp, p, seed, w0, h0);
+            img = g.decode(&smp, w1, h1);
+            (w, h) = (w1, h1);
         }
         "headswap" => {
             // 漫畫修角色只換頭（2026-11-16）：SAM3 找頭 → AnimaHeadCrop 裁頭放大 → Qwen 多圖參考（<image1>＝頭部裁切）
@@ -2106,8 +2274,18 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
             // 拉伸、不裁切：最後再拉回原尺寸，構圖一點都不少
             let src = g.scale(&li, w0, h0, "disabled", "lanczos");
             let raw_prompt = s(st.get("qwen_prompt"), "").to_string();
+            let edit_family = if use_mm { "mmimage" } else { "qwen21" };
+            let mut edit = if use_mm { edit_mmimage_params(p, &fam) } else { edit_qwen_params(p, &fam) };
+            if let Some(name) = st["edit_model"].as_str().filter(|m| !m.is_empty()) {
+                if edit["model"] != name {
+                    let mut custom = Value::Object(crate::server::image_defaults(edit_family, name, ""));
+                    custom["loras"] = edit["loras"].clone();
+                    edit = custom;
+                }
+            }
+            if st["edit_loras"].is_array() { edit["loras"] = st["edit_loras"].clone(); }
             let (qimg, qprompt, edit_fam) = if use_mm {
-                let mp = edit_mmimage_params(p, &fam);
+                let mp = edit;
                 g.switch_family(crate::families::MMIMG);
                 let sp = ensure_mm_picture1(&adapt_mmimage_refs(&raw_prompt));
                 let mmodel = model_chain(&mut g, &mp, vec![]);
@@ -2117,7 +2295,7 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
             } else {
                 // 改圖指令和精修 tag 由內容補丁算好塞進 params（server::api_gen::prepare），graph 本身不含露骨文字
                 // 生成頁選的是 Qwen 模型就用它（連同步數、CFG、LoRA）；不然用官方 Turbo，LoRA 留給 Anima 精修那段
-                let qp = edit_qwen_params(p, &fam);
+                let qp = edit;
                 g.switch_family("qwen21");
                 let qmodel = model_chain(&mut g, &qp, vec![]);
                 let (qpos, qneg, qlat) = g.qtext(&raw_prompt, "", std::slice::from_ref(&src));
@@ -2128,26 +2306,52 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
             let (out, ow2, oh2) = if !refine {
                 (qimg, w0, h0)
             } else {
-                // 精修：Anima Turbo 8 步、CFG 1；生成頁是 Anima 時，它掛的 LoRA（畫風）一起用
-                let rmodel = s(st.get("refine_model"), STRIP_REFINE).to_string();
-                let turbo = rmodel.to_lowercase().contains("turbo");
-                let ap = json!({
-                    "model": rmodel, "turbo_lora": !turbo, "steps": if turbo { 8 } else { 10 }, "cfg": 1,
-                    "sampler": "euler", "scheduler": "simple",
-                    "loras": if fam == "anima" { p.get("loras").cloned().unwrap_or(json!([])) } else { json!([]) },
-                });
-                g.switch_family("anima");
-                let (aw, ah) = fit_pixels(w0, h0, 1024.0 * 1536.0, 16);
+                // 舊配方沒有 refine_family，保留舊的 Turbo 取樣與加速策略。
+                let rf = s(st.get("refine_family"), "anima");
+                if !matches!(rf, "anima" | "sdxl" | "moss" | "krea2" | "qwen21" | "mmimage") {
+                    return err("無法辨識精修模型家族");
+                }
+                let name = s(st.get("refine_model"), STRIP_REFINE);
+                let mut ap = if st["refine_family"].is_string() {
+                    Value::Object(crate::server::image_defaults(rf, name, ""))
+                } else {
+                    let turbo = name.to_lowercase().contains("turbo");
+                    json!({"model":name,"turbo_lora":!turbo,"steps":if turbo {8} else {10},
+                        "cfg":1,"sampler":"euler","scheduler":"simple"})
+                };
+                ap["loras"] = if st["refine_loras"].is_array() {
+                    st["refine_loras"].clone()
+                } else if fam == rf {
+                    p.get("loras").cloned().unwrap_or(json!([]))
+                } else { json!([]) };
+                g.switch_family(rf);
+                let grid = if g.q() || g.mmimage() { 32 } else { 16 };
+                let (aw, ah) = fit_pixels(w0, h0, 1024.0 * 1536.0, grid);
                 let qup = g.scale(&qimg, aw, ah, "disabled", "lanczos");
                 let amodel = model_chain(&mut g, &ap, vec![]);
-                // 不用生成頁的提示詞框：那裡常留著上一張的服裝 tag，精修會把衣服畫回去
                 let tags = s(st.get("refine_tags"), "");
-                let apos = g.text(tags);
-                let aneg = g.text("");
+                let neg = s(ap.get("negative"), "");
+                let refs = std::slice::from_ref(&qup);
+                let (apos, aneg) = if g.q() {
+                    let (a, b, _) = g.qtext(tags, neg, refs);
+                    (a, b)
+                } else if g.mmimage() {
+                    let (a, b, _) = mmimage_cond(&mut g, &ap, &ensure_mm_picture1(tags), refs, json!(aw), json!(ah), false);
+                    (a, b)
+                } else {
+                    let a = g.text(tags);
+                    let b = g.neg_text(&a, neg, f(ap.get("cfg"), 1.0));
+                    (a, b)
+                };
                 let alat = g.encode(&qup, aw, ah);
                 let den = f(st.get("refine_denoise"), 0.35).clamp(0.1, 0.8);
-                let asmp = sample(&mut g, &amodel, &apos, &aneg, &alat, &ap, seed, den, None, (aw, ah));
-                let rimg = g.decode(&asmp, aw, ah);
+                let rimg = if g.mmimage() {
+                    let samples = mmimage_sample(&mut g, &amodel, &apos, &aneg, &alat, &ap, seed, den);
+                    mmimage_decode(&mut g, &samples, &ap)
+                } else {
+                    let samples = sample(&mut g, &amodel, &apos, &aneg, &alat, &ap, seed, den, None, (aw, ah));
+                    g.decode(&samples, aw, ah)
+                };
                 let merged = if st.get("merge").map(|v| truthy(Some(v))).unwrap_or(true) {
                     // 改到的地方＝原圖和 Qwen 結果任一色版差超過門檻；先縮一點去掉線條錯位的雜點，再撐大、縮回補洞，最後柔化邊緣
                     let diff = g.add("ImageBlend", json!({"image1": src, "image2": qimg, "blend_factor": 1.0, "blend_mode": "difference"}));
@@ -2575,6 +2779,48 @@ mod tests {
         assert!(v4[3] != "0.000000" && v4[4] == "0.000000");
     }
 
+    /// 生成頁「進階」：shift、VAE 只套在選的那個家族；沒給就跟以前一模一樣
+    #[test]
+    fn advanced_shift_and_vae() {
+        let dir = std::env::temp_dir();
+        let base = |fam: &str, model: &str, extra: Value| {
+            let mut p = json!({"mode": "txt2img", "family": fam, "model": model, "prompt": "a cat", "negative": "",
+                               "seed": 1, "width": 1024, "height": 1024, "steps": 20, "cfg": 4, "sampler": "euler", "scheduler": "simple"});
+            for (k, v) in extra.as_object().unwrap() {
+                p[k] = v.clone();
+            }
+            build(&p, &dir, 0).unwrap().0
+        };
+        let by = |n: &Map<String, Value>, c: &str| n.values().filter(|v| v["class_type"] == c).cloned().collect::<Vec<_>>();
+        // 沒給：Anima 不接 ModelSampling，VAE 照預設
+        let n = base("anima", "anima.safetensors", json!({}));
+        assert!(by(&n, "ModelSamplingAuraFlow").is_empty());
+        assert_eq!(by(&n, "VAELoader")[0]["inputs"]["vae_name"], VAE);
+        // 給了：接 AuraFlow、換 VAE
+        let n = base("anima", "anima.safetensors", json!({"shift": 4.5, "vae": "my_vae.safetensors"}));
+        assert_eq!(by(&n, "ModelSamplingAuraFlow")[0]["inputs"]["shift"], 4.5);
+        assert_eq!(by(&n, "VAELoader")[0]["inputs"]["vae_name"], "my_vae.safetensors");
+        // MOSS：換掉預設的 5；0、負數、空白＝預設
+        let n = base("moss", "moss_image_sft_int8_convrot.safetensors", json!({"shift": 3.0}));
+        assert_eq!(by(&n, "ModelSamplingAuraFlow")[0]["inputs"]["shift"], 3.0);
+        let n = base("moss", "moss_image_sft_int8_convrot.safetensors", json!({"shift": 0}));
+        assert_eq!(by(&n, "ModelSamplingAuraFlow")[0]["inputs"]["shift"], 5.0);
+        // SDXL：shift 不接；指定 VAE 時不用 checkpoint 裡的
+        let n = base("sdxl", "x.safetensors", json!({"shift": 3.0, "vae": "sdxl_vae.safetensors"}));
+        assert!(by(&n, "ModelSamplingAuraFlow").is_empty());
+        assert_eq!(by(&n, "VAELoader")[0]["inputs"]["vae_name"], "sdxl_vae.safetensors");
+        let dec = by(&n, "VAEDecode");
+        let vl = n.iter().find(|(_, v)| v["class_type"] == "VAELoader").unwrap().0;
+        assert_eq!(dec[0]["inputs"]["vae"][0], json!(vl));
+        // 中途換家族（一鍵脫衣先 Qwen 再 Anima）：換過去的那段照家族預設
+        let mut g = Graph::new("anima");
+        g.vae_name = Some("my_vae.safetensors".into());
+        g.switch_family("qwen21");
+        let v = g.vae();
+        assert_eq!(g.nodes[v[0].as_str().unwrap()]["inputs"]["vae_name"], QWEN21_VAE);
+        assert!(user_shift(&g, &json!({"shift": 3.0})).is_none());
+    }
+
     #[test]
     fn moss_txt2img_graph() {
         let dir = std::env::temp_dir();
@@ -2771,6 +3017,39 @@ mod tests {
         let (n2, _) = build(&raw, &dir, 0).unwrap();
         assert!(by(&n2, "ConditioningZeroOut").is_empty());
         assert_eq!(by(&n2, "CLIPTextEncode").len(), 2);
+    }
+
+    #[test]
+    fn advanced_encoder_routes() {
+        let dir = std::env::temp_dir();
+        let mut p = json!({"family":"anima","mode":"txt2img","model":"a","width":768,"height":1024,
+            "steps":20,"cfg":5,"seed":1,"clip_name":"sub/test.safetensors","vae":"v.safetensors"});
+        for family in ["anima", "moss", "qwen21", "krea2"] {
+            p["family"] = json!(family);
+            let (n, _) = build(&p, &dir, 0).unwrap();
+            assert_eq!(by_class(&n, "CLIPLoader")[0]["inputs"]["clip_name"], p["clip_name"]);
+            assert_eq!(by_class(&n, "VAELoader")[0]["inputs"]["vae_name"], p["vae"]);
+        }
+        p["family"] = json!("sdxl");
+        assert!(build(&p, &dir, 0).is_err());
+        p["clip_name2"] = json!("g.safetensors");
+        p["clip_skip"] = json!(3);
+        p["loras"] = json!([{"name":"a","strength":0,"strength_clip":0.4}]);
+        p["hires"] = json!({"enabled":true,"steps":11,"cfg":2.5});
+        let (n, _) = build(&p, &dir, 0).unwrap();
+        let layer = &by_class(&n, "CLIPSetLastLayer")[0]["inputs"];
+        assert_eq!(layer["stop_at_clip_layer"], -3);
+        let lo = &n[layer["clip"][0].as_str().unwrap()]["inputs"];
+        assert_eq!(lo["strength_clip"], 0.4);
+        assert_eq!(n[lo["clip"][0].as_str().unwrap()]["inputs"]["clip_name2"], "g.safetensors");
+        let samplers = by_class(&n,"KSampler");
+        assert!(samplers.iter().any(|v| v["inputs"]["steps"] == 11 && v["inputs"]["cfg"] == 2.5));
+        assert!(samplers.iter().any(|v| v["inputs"]["steps"] == 20 && v["inputs"]["cfg"] == 5.0));
+        p["clip_skip"] = json!(13);
+        assert!(build(&p, &dir, 0).is_err());
+        p["clip_skip"] = Value::Null;
+        p["clip_name"] = json!("../bad");
+        assert!(build(&p, &dir, 0).is_err());
     }
 
     #[test]
@@ -3253,6 +3532,21 @@ mod tests {
         let scales: Vec<_> = n4.values().filter(|v| v["class_type"] == "ImageScale").map(|v| (v["inputs"]["width"].clone(), v["inputs"]["crop"].clone())).collect();
         assert!(scales.contains(&(json!(832), json!("disabled"))), "{scales:?}");
         assert!(scales.iter().all(|(_, c)| c == "disabled"), "{scales:?}");
+        for rf in ["anima","sdxl","moss","krea2","qwen21","mmimage"] {
+            let mut stage = p.clone();
+            stage["strip"]["edit_model"] = json!("first.safetensors");
+            stage["strip"]["edit_loras"] = json!([{"name":"edit.safetensors","strength":0.6}]);
+            stage["strip"]["refine_model"] = json!("second.safetensors");
+            stage["strip"]["refine_family"] = json!(rf);
+            stage["strip"]["refine_loras"] = json!([{"name":"second-lora.safetensors","strength":0.7}]);
+            let (nodes, _) = build(&stage, &dir, 0).unwrap();
+            for (lo, model) in [("edit.safetensors","first.safetensors"),("second-lora.safetensors","second.safetensors")] {
+                let loader = nodes.values().find(|n| n["inputs"]["lora_name"] == lo).unwrap();
+                let base = &nodes[loader["inputs"]["model"][0].as_str().unwrap()]["inputs"];
+                assert!(base["ckpt_name"] == model || base["unet_name"] == model);
+            }
+            assert!(!nodes.values().any(|n| n["inputs"]["lora_name"] == "style.safetensors"));
+        }
         // 精修但不貼回
         let mut p3 = p.clone();
         p3["strip"] = json!({"merge": false, "refine_denoise": 0.4, "qwen_prompt": "x", "refine_tags": "y"});
@@ -3336,6 +3630,16 @@ mod tests {
         // 修臉要接在放大之前：最後存檔拿的是 DetailerForEach 的輸出
         let save = &by_class(&n, "SaveImage")[0]["inputs"]["images"];
         assert_eq!(n[save[0].as_str().unwrap()]["class_type"], "DetailerForEach");
+        p["steppe"] = json!({"enabled": true, "scale": 2});
+        for mode in ["txt2img", "img2img"] {
+            p["mode"] = json!(mode);
+            p["init_image"] = json!("in.png");
+            let (nodes, _) = build(&p, &dir, 0).unwrap();
+            assert_eq!(by_class(&nodes, "SteppeUpscaleLatent").len(), 1);
+            assert_eq!(by_class(&nodes, "DetailerForEach").len(), 1);
+            let saved = &by_class(&nodes, "SaveImage")[0]["inputs"]["images"];
+            assert_eq!(nodes[saved[0].as_str().unwrap()]["class_type"], "DetailerForEach");
+        }
         // 上限 1–4：亂填會被夾住
         let mut q = base.clone();
         q["detail_face"] = json!({"enabled": true, "max_faces": 99});
@@ -3692,6 +3996,30 @@ mod tests {
         assert_eq!(ca["enabled"], true);
         assert_eq!(ca["apply_to_uncond"], false);
         assert!((ca["strength"].as_f64().unwrap() - 1.1).abs() < 1e-6);
+
+        // 4) Inline Steppe 2x in txt2img (direct latent upscale before VAEDecode, single output image)
+        let p_inline = json!({
+            "mode": "txt2img", "family": "anima", "model": "anima-turbo-v1.2.safetensors",
+            "prompt": "1girl, solo", "negative": "", "width": 832, "height": 1216,
+            "steps": 10, "cfg": 1.0, "seed": 7,
+            "steppe": {"enabled": true, "scale": 2, "hff": 0.9}
+        });
+        let (nin, iin) = build(&p_inline, &dir, 0).unwrap();
+        assert_eq!(by_class(&nin, "SteppeLoadUpscaler")[0]["inputs"]["model_name"], "steppe_wan_2_1_200M_1step.safetensors");
+        assert_eq!(by_class(&nin, "SteppeUpscaleLatent").len(), 1);
+        assert_eq!(by_class(&nin, "VAEDecode").len() + by_class(&nin, "VAEDecodeTiled").len(), 1, "直出 Steppe 只做一次解碼，圖庫只存大圖");
+        assert_eq!((iin["width"].as_i64(), iin["height"].as_i64()), (Some(1664), Some(2432)));
+
+        let p_moss_in = json!({
+            "mode": "txt2img", "family": "moss", "model": "moss_image_base_int8_convrot.safetensors",
+            "prompt": "a girl", "negative": "", "width": 1024, "height": 1024,
+            "steps": 25, "cfg": 3.0, "seed": 9,
+            "steppe": {"enabled": true, "scale": 2, "hff": 0.85}
+        });
+        let (nmin, imin) = build(&p_moss_in, &dir, 0).unwrap();
+        assert_eq!(by_class(&nmin, "SteppeLoadUpscaler")[0]["inputs"]["model_name"], "steppe_flux_2_200M_1step.safetensors");
+        assert_eq!(by_class(&nmin, "SteppeUpscaleLatent").len(), 1);
+        assert_eq!((imin["width"].as_i64(), imin["height"].as_i64()), (Some(2048), Some(2048)));
 
         let _ = std::fs::remove_dir_all(dir);
     }

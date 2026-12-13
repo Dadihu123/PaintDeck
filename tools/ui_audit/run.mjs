@@ -97,8 +97,9 @@ function inspect(screenshotOnly) {
   if (!gen) return { defects, classes };
   const monitor = gen.querySelector('.monitor'), viewer = monitor.querySelector('.viewer');
   const bottom = gen.querySelector('[data-zone="bottom"]'), acts = monitor.querySelector('#viewActions');
-  const height = el => el.getBoundingClientRect().height;
-  const viewerRatio = height(viewer) / (height(monitor) + height(bottom));
+  const frame = monitor.getBoundingClientRect(), panel = bottom.getBoundingClientRect();
+  const sideBySide = panel.left >= frame.right || panel.right <= frame.left;
+  const viewerRatio = viewer.getBoundingClientRect().height / (frame.height + (sideBySide ? 0 : panel.height));
   const buttons = [...acts.querySelectorAll(':scope > button')].filter(b => b.checkVisibility());
   const actsRows = new Set(buttons.map(b => b.offsetTop)).size;
   function flag(kind, selector, el, value) {

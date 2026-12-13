@@ -61,17 +61,22 @@ pub const COMFY_CU126_URL: &str = "https://github.com/Comfy-Org/ComfyUI/releases
 pub const COMFY_CU126_SIZE: u64 = 1_930_972_692;
 /// 生圖站是對這一版測的：掃到比它舊的 ComfyUI 會提醒（缺的功能要到畫圖時才出錯）
 pub const COMFY_MIN_VERSION: &str = "0.38.0";
-/// llama.cpp b11505（CUDA 12.4）：AI 改寫用的 llama-server 和 CUDA 執行檔
-/// （網址, 大小）；大小是 2026-10-10 用 HEAD 查到的，下載完會核對
+/// 精靈裝的 llama.cpp 版本（2026-12-12 從 b11505 升上來：Qwen4 要 b12969 以後，舊版報 unknown pre-tokenizer type: 'qwen4'）。
+/// 解開後在 bin 裡寫 llama-build.txt；裝著的比 LLAMA_MIN_BUILD 舊，「安裝與修復」就當成要重裝
+pub const LLAMA_BUILD: u32 = 13171;
+pub const LLAMA_MIN_BUILD: u32 = 12969;
+const LLAMA_BUILD_FILE: &str = "llama-build.txt";
+/// llama.cpp b13171（CUDA 12.4）：AI 改寫用的 llama-server 和 CUDA 執行檔
+/// （網址, 大小）；大小是 2026-12-12 用 GitHub API 查的，下載完會核對。CUDA 執行檔跟 b11505 那包一模一樣（同大小）
 const LLAMA: &[(&str, u64)] = &[
-    ("https://github.com/ggml-org/llama.cpp/releases/download/b11505/llama-b11505-bin-win-cuda-12.4-x64.zip", 265_086_800),
-    ("https://github.com/ggml-org/llama.cpp/releases/download/b11505/cudart-llama-bin-win-cuda-12.4-x64.zip", 391_443_627),
+    ("https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-win-cuda-12.4-x64.zip", 377_856_069),
+    ("https://github.com/ggml-org/llama.cpp/releases/download/b13171/cudart-llama-bin-win-cuda-12.4-x64.zip", 391_443_627),
 ];
 /// 同一版的 Vulkan 版（A 卡、Intel、沒有顯示卡的電腦用：Vulkan 由顯示卡驅動提供，不用 CUDA 執行檔，沒有能用的顯示卡就用 CPU；解開約 95MB）。
-/// 大小是 2026-10-21 查的。
-/// pe.rs 用的 -ngl、--device none、-ncmoe、-ctk/-ctv q8_0、-fa on、--no-mmproj-offload 這版都有（在 RTX 3070 上走 Vulkan 實跑過）
+/// 大小是 2026-12-12 查的。
+/// pe.rs 用的 -ngl、--device none、-ncmoe、-ctk/-ctv q8_0、-fa on、--no-mmproj-offload b13171 的 --help 都還在（b11505 時在 RTX 3070 上走 Vulkan 實跑過；b13171 只跑過 CUDA 版）
 const LLAMA_VULKAN: &[(&str, u64)] =
-    &[("https://github.com/ggml-org/llama.cpp/releases/download/b11505/llama-b11505-bin-win-vulkan-x64.zip", 33_442_611)];
+    &[("https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-win-vulkan-x64.zip", 39_010_051)];
 
 /// 要下載的 ComfyUI 免安裝版：（網址, 大小）。variant＝gpu::GpuPlan 的 variant；沒有能用的顯示卡（cpu）也用 NVIDIA 版（啟動時加 --cpu）。
 /// legacy＝GpuPlan 的 legacy（N 卡是 GTX 10 系列以前的舊卡：cu126 版）
@@ -84,14 +89,14 @@ fn comfy_package(variant: &str, legacy: bool) -> (&'static str, u64) {
     }
 }
 
-/// Linux 版的 llama.cpp（同一版 b11505）：N 卡 CUDA 12.8（要驅動 570 以上）＋CUDA 執行檔，其他 Vulkan。
-/// 都是 .tar.gz、裡面一層資料夾（解開時拿掉那一層）。大小是 2026-11-07 用 GitHub API 查的
+/// Linux 版的 llama.cpp（同一版 b13171）：N 卡 CUDA 12.8（要驅動 570 以上）＋CUDA 執行檔，其他 Vulkan。
+/// 都是 .tar.gz、裡面一層資料夾（解開時拿掉那一層）。大小是 2026-12-12 用 GitHub API 查的
 const LLAMA_LINUX: &[(&str, u64)] = &[
-    ("https://github.com/ggml-org/llama.cpp/releases/download/b11505/llama-b11505-bin-ubuntu-cuda-12.8-x64.tar.gz", 172_008_023),
-    ("https://github.com/ggml-org/llama.cpp/releases/download/b11505/cudart-llama-b11505-bin-ubuntu-cuda-12.8-x64.tar.gz", 594_377_392),
+    ("https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-ubuntu-cuda-12.8-x64.tar.gz", 231_041_958),
+    ("https://github.com/ggml-org/llama.cpp/releases/download/b13171/cudart-llama-b13171-bin-ubuntu-cuda-12.8-x64.tar.gz", 594_373_580),
 ];
 const LLAMA_LINUX_VULKAN: &[(&str, u64)] =
-    &[("https://github.com/ggml-org/llama.cpp/releases/download/b11505/llama-b11505-bin-ubuntu-vulkan-x64.tar.gz", 31_741_729)];
+    &[("https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-ubuntu-vulkan-x64.tar.gz", 36_947_787)];
 
 /// Linux 沒有 ComfyUI 免安裝版：精靈自己組一份同樣擺法的（<位置>/python 是可攜式 Python、<位置>/ComfyUI 是原始碼），
 /// comfy_layout 照「秋葉整合包」那條（外層 python）就認得，不用另外的偵測。
@@ -160,6 +165,52 @@ fn unpack_all(files: &[PathBuf], dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// bin 裡的 llama.cpp 是第幾版：精靈解開時寫的 llama-build.txt；沒有（b11505 時代裝的、自己放的）就問一次 llama-server --version，
+/// 問到夠新的就補寫 llama-build.txt，下次不用再問。問不到＝0（當成舊版）
+fn llama_build(bin: &Path) -> u32 {
+    if let Some(b) = std::fs::read_to_string(bin.join(LLAMA_BUILD_FILE)).ok().and_then(|s| s.trim().parse().ok()) {
+        return b;
+    }
+    probe_llama(bin)
+}
+
+fn probe_llama(bin: &Path) -> u32 {
+    let exe = bin.join(crate::paths::exe("llama-server"));
+    if !exe.is_file() {
+        return 0;
+    }
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.arg("--version").stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+    use std::process::Stdio;
+    let Ok(mut child) = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() else { return 0 };
+    let deadline = Instant::now() + std::time::Duration::from_secs(12);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(40)),
+            _ => { let _ = child.kill(); let _ = child.wait(); return 0; }
+        }
+    }
+    let Ok(out) = child.wait_with_output() else { return 0 };
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let b = parse_llama_build(&text);
+    // 只記夠新的：舊版每次都重問，使用者自己換了新的 llama-server 進來也認得到
+    if b >= LLAMA_MIN_BUILD {
+        let _ = std::fs::write(bin.join(LLAMA_BUILD_FILE), b.to_string());
+    }
+    b
+}
+
+/// 「version: 1.1.1-dev (build 13171, commit 88405c1af)」→ 13171；認不出來＝0
+fn parse_llama_build(text: &str) -> u32 {
+    text.split("(build ").nth(1).and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next()).and_then(|d| d.parse().ok()).unwrap_or(0)
+}
+
 /// 要下載的 llama.cpp：N 卡照舊 CUDA 版，其他用 Vulkan 版
 fn llama_files(variant: &str) -> &'static [(&'static str, u64)] {
     if !cfg!(windows) {
@@ -209,6 +260,7 @@ pub const H3_NODES: &str = "anima_h3_nodes";
 pub const COMIC_NODES: &str = "anima_comic_nodes";
 
 mod reuse;
+mod health;
 
 // ---------------------------------------------------------------- 設定檔
 #[derive(Debug, Clone, PartialEq)]
@@ -1363,10 +1415,13 @@ impl Plan {
     }
     /// llama.cpp 裝好了沒。A 卡、Intel、CPU 還要是 Vulkan 版：舊版精靈在 A 卡電腦上也裝 CUDA 版，那版用不了 A 卡（只會用 CPU），要補裝。
     /// 偵測失敗（unknown）不知道是哪張卡：有裝就算，不去蓋掉別人的 CUDA 版
+    /// 版本比 LLAMA_MIN_BUILD 舊（讀不了 Qwen4）也算沒裝好，重跑「AI 改寫」會換新版
     fn llama_ok(&self, variant: &str) -> bool {
         let bin = self.node().join("bin");
         let vulkan = if cfg!(windows) { "ggml-vulkan.dll" } else { "libggml-vulkan.so" };
-        bin.join(crate::paths::exe("llama-server")).is_file() && (matches!(variant, "nvidia" | "unknown") || bin.join(vulkan).is_file())
+        bin.join(crate::paths::exe("llama-server")).is_file()
+            && (matches!(variant, "nvidia" | "unknown") || bin.join(vulkan).is_file())
+            && llama_build(&bin) >= LLAMA_MIN_BUILD
     }
 }
 
@@ -1465,8 +1520,15 @@ fn missing_models(res: &Path, models: &Path, which: &str, extra: &[crate::model_
     }
     let newer = adopted_sizes(models);
     let alias = aliases(models);
-    manifest(res, which)
-        .into_iter()
+    let files = manifest(res, which);
+    let wanted: Vec<_> = files.iter().filter(|m| m.rel.starts_with("LLM/") && m.rel.to_lowercase().contains("35b"))
+        .map(|m| (m.rel.as_str(), m.size)).collect();
+    let known = if wanted.is_empty() { vec![] } else {
+        let extra = all.iter().filter(|d| d.kind.eq_ignore_ascii_case("LLM")).map(|d| d.path.clone()).collect();
+        crate::pe::Core::installed_qwen(models, extra, &wanted)
+    };
+    files.into_iter()
+        .filter(|m| !known.contains(&m.rel))
         .filter(|m| !alias.get(&m.rel).is_some_and(|f| std::fs::metadata(f).is_ok_and(|md| md.len() == m.size)))
         .filter(|m| {
             // 清單的版本，或之前照來源新版下載的版本（adopted_sizes），哪個都算有
@@ -1607,7 +1669,7 @@ pub fn merge_lora_notes(db: &Db, res: &Path, roots: &[PathBuf]) -> usize {
             }
         }
     }
-    let mut n = 0;
+    let mut batch: Vec<(String, Value)> = Vec::new();
     for (k, b) in want {
         let sig = note_sig(b);
         let next = match have.get(&k) {
@@ -1637,11 +1699,15 @@ pub fn merge_lora_notes(db: &Db, res: &Path, roots: &[PathBuf]) -> usize {
                 m
             }
         };
-        if db.set_lora_meta(&k, &next).is_ok() {
-            n += 1;
-        }
+        batch.push((k, next));
     }
-    n
+    // 整批一次 transaction 寫入（見 db::set_lora_meta_many）；失敗就整批不算，
+    // 下次開站 have 仍是舊的，會重新併一次。
+    if db.set_lora_meta_many(&batch).is_ok() {
+        batch.len()
+    } else {
+        0
+    }
 }
 
 /// 設定頁「模型總覽」：安裝精靈的清單（基本版、完整版）還缺哪些（外部模型資料夾裡有的也算有）。
@@ -1675,20 +1741,6 @@ pub(crate) fn manifest_wants(res: &Path) -> Vec<crate::model_dirs::Want> {
         }
     }
     v
-}
-
-/// 「AI 改寫、生圖助手」包裡的語言模型檔（完整版清單 LLM/ 底下、歸到 pe 包的：9B、它的看圖檔、挑段模型）。
-/// 回傳（檔名, 大小, 網址, sha256）；升級換掉官方 PE 時照這份補下載（server\api_pe.rs retire_old_models）
-pub(crate) fn llm_pack_files(res: &Path) -> Vec<(String, u64, String, Option<String>)> {
-    manifest(res, "full")
-        .into_iter()
-        .filter(|m| pack_of(&m.rel) == "pe")
-        .filter_map(|m| {
-            let name = m.rel.strip_prefix("LLM/")?.to_string();
-            (!name.contains('/')).then_some(())?;
-            Some((name, m.size, m.url?, m.sha256))
-        })
-        .collect()
 }
 
 /// 安裝清單（完整版）裡某個檔（相對 models 的路徑，例如 loras/moss/xxx.safetensors）的（大小, 網址, sha256）；
@@ -1790,18 +1842,21 @@ pub const PACKS: &[(&str, &str, &str, &str)] = &[
     ("qwen_pose", "Qwen 2.1 姿勢參考", "照人偶的姿勢畫（Fun ControlNet）", "qwen"),
     ("moss", "MOSS-Image 文生圖繪圖", "用文字畫圖：海報、招牌、版面框、漫畫台的對白（中英文都能寫）", ""),
     // 2026-11-06 使用者：「把模型默認支援 krea2」。ComfyUI 0.43 內建；VAE 跟 Anima 共用 qwen_image_vae
-    ("krea2", "Krea 2 文生圖", "Krea 2 Turbo：寫實照片、插畫、各種畫風，8 步出圖，提示詞用完整句子（主模型 13.5GB＋文字編碼器 4.9GB，約 18.4GB；8GB 顯卡能跑）", "anima"),
+    ("krea2", "Krea 2 文生圖", "Krea 2 Turbo：寫實照片、插畫、各種畫風，8 步出圖，提示詞用完整句子（主模型 13.5GB＋文字編碼器 4.9GB，約 18.4GB；8GB 顯卡能跑）", ""),
     ("face", "修臉／修手", "生成後自動找出臉和手再重畫（SAM3.1）", ""),
     ("bg", "一鍵去背", "BiRefNet 去背模型", ""),
-    ("pe", "AI 改寫、生圖助手", "通用語言模型 Qwen3.5-9B Defiant Fable（含看圖檔）＋挑段用的 Qwen3-Embedding-0.6B＋llama.cpp：AI 改寫提示詞、生圖助手、導演台分段", ""),
+    // 2026-12-12 使用者：Qwen3.5 9B「長期有不少負反饋」拿掉，預設改 Qwen4 35B（使用者 12-07 實測過的 SC117 去審查版 UD-IQ4_XS）。
+    // 別的 Qwen4 35B GGUF 放進 LLM 資料夾一樣認得（pe.rs 的 pick_big）
+    ("joy", "JoyCaption Beta One 圖片反推", "本機產生英文描述、提示詞或標籤。Q4_K_M 與看圖檔約 5.8 GB，共用 llama.cpp", ""),
+    ("pe", "AI 改寫、生圖助手", "通用語言模型 Qwen4-35B-A3B 去審查版（兩個分檔＋看圖檔，約 32.9GB；第二個分檔是查詢表，平常留在硬碟上隨用隨讀）＋挑段用的 Qwen3-Embedding-0.6B＋llama.cpp：AI 改寫提示詞、生圖助手、漫畫台、導演台。要 32GB 記憶體以上，8GB 顯卡也能跑（專家層放 CPU）；記憶體不夠可以不勾，改在 API 頁接外部模型或用雲端。其他人做的 Qwen4 35B GGUF 放進 LLM 資料夾也認得", ""),
     // 2026-10-29 使用者：「把35b做成選配」。原本只能手動下載；17GB、要 32GB 記憶體，所以「完整版」也不勾
-    ("pe_35b", "35B 大腦（選配）", "通用語言模型 Qwen3.6-35B-A3B Heretic（含看圖檔，約 17.9GB）：生圖助手、漫畫台、導演台寫得更準。要 32GB 記憶體以上；8GB 顯卡也能跑（一部分放 CPU）", "pe"),
+    ("pe_35b", "Qwen3.6 35B 大腦（選配）", "上一代的通用語言模型 Qwen3.6-35B-A3B Heretic（含看圖檔，約 17.9GB）：檔案比 Qwen4 小一半。有 Qwen4 時用不到（35B 先挑 Qwen4）。要 32GB 記憶體以上；8GB 顯卡也能跑（一部分放 CPU）", ""),
     ("studio", "影音工作台、剪輯台工具", "Node.js、ffmpeg（約 150MB）。影片模型在下面的「H3 影片」包", ""),
     // 2026-10-30 LTX-2.3 退場：原本的「影片」包（10Eros v1.5、gemma、LTX 放大，約 43GB）拿掉，內建影片改用下面的 H3
     // 2026-10-30 使用者選「安裝精靈加 w4a8 包」：3070 8GB 實測 512×768 5 秒約 200 秒（第一百八十五筆）
     ("h3", "H3 影片（本機，選配）", "MiniMax H3＋10Eros-Max w4a8：在自己電腦做有聲影片（H3 影片台；生成頁「動起來」、導演台也用它）。主模型 14GB＋文字編碼器 15.7GB＋VAE 3.4GB，約 33GB；要 32GB 記憶體以上，8GB 顯卡能跑。8～12GB 顯卡建議另外裝 ComfyUI-KJNodes（低顯存切塊）", ""),
     // 2026-10-31 使用者：「把那幾個 LoRa 就我們剛剛下載的那個組合包…加進去新的安裝包裡面 讓人們可以用」
-    ("moss_4b", "MOSS 省記憶體文字編碼器（選配）", "Qwen3.5-4B＋投影轉接器（約 4.8GB）：生成頁「MOSS 文字編碼器」切 4B，比 9B 省記憶體，畫面會有點不一樣", "moss"),
+    ("moss_4b", "MOSS 省記憶體文字編碼器（選配）", "Qwen3.5-4B＋投影轉接器（約 4.8GB）：生成頁「MOSS 文字編碼器」切 4B，比 9B 省記憶體，畫面會有點不一樣", ""),
     ("moss_loras", "MOSS LoRA 合集（選配）", "gordonz 整理的 MOSS-Image LoRA 合集（約 14GB）：畫風、照片風、臉模、滑桿、加速、去色帶、動漫轉寫實。每顆在 LoRA 選單都有中文備註", "moss"),
     ("anima_loras", "Anima 常用 LoRA", "畫風、細節、光影、身材滑桿…（有些來自 Civitai，要 API key；連不上 Civitai 時大部分會改從繪匣的魔搭備份下載）", "anima"),
     ("qwen_loras", "Qwen 2.1 常用 LoRA", "寫實風、加速、滑桿…（有些來自 Civitai，要 API key；連不上 Civitai 時大部分會改從繪匣的魔搭備份下載）", "qwen"),
@@ -1810,7 +1865,7 @@ pub const PACKS: &[(&str, &str, &str, &str)] = &[
     ("mmimage_hq", "MiniMax H3 Image 高精度（選配）", "大顯卡用的 int8／bf16 主模型、int8 文字編碼器、官方 27B 提示詞擴寫器（約 106GB）。8GB 顯卡不用裝：生成頁選到哪個缺的檔會再問要不要單獨下載", "mmimage"),
 ];
 /// 「完整版」也不會自動勾的選配包（要自己勾）
-pub const OPTIONAL_PACKS: &[&str] = &["pe_35b", "h3", "moss_4b", "moss_loras", "mmimage", "mmimage_hq"];
+pub const OPTIONAL_PACKS: &[&str] = &["pe_35b", "h3", "moss_4b", "moss_loras", "mmimage", "mmimage_hq", "joy"];
 /// 基本版：三種畫風的生圖功能都能用（models_basic.json 要跟這個一致，測試會檢查）
 pub const BASIC_PACKS: &[&str] = &["anima", "qwen", "qwen_pose", "moss", "face", "bg"];
 
@@ -1819,7 +1874,8 @@ pub fn pack_of(rel: &str) -> &'static str {
     let r = rel.to_lowercase();
     let (kind, name) = r.split_once('/').unwrap_or(("", r.as_str()));
     match kind {
-        "llm" if name.contains("35b") => "pe_35b",
+        "llm" if name.contains("joycaption") => "joy",
+        "llm" if name.contains("35b") && !name.contains("qwen4") => "pe_35b",
         "llm" => "pe",
         "loras" if name.starts_with("qwen21/") => "qwen_loras",
         "loras" if name.starts_with("anima-turbo-lora") => "anima", // Anima 的官方加速 LoRA：Turbo 選單要用
@@ -1862,9 +1918,39 @@ pub fn pack_of(rel: &str) -> &'static str {
     }
 }
 
+// 精簡方案只引用現有清單，下載仍走 missing_in 的檔案去重、校驗和續傳。
+const STARTERS: &[(&str, &str, &str, &str)] = &[
+    ("lite_anima", "動漫插畫", "Anima Turbo · 角色、插畫與同人創作", ""),
+    ("lite_krea", "寫實攝影", "Krea 2 Turbo · 人像、商品與風景", ""),
+    ("lite_qwen", "改圖與多圖參考", "Qwen Image 2.1 Turbo · 依照指令編輯圖片", ""),
+    ("lite_moss4", "海報與漫畫", "MOSS · 4B 文字編碼器與加速 LoRA", ""),
+    ("lite_moss9", "海報與漫畫", "MOSS · 9B 文字編碼器與加速 LoRA", ""),
+    ("lite_h3", "有聲短片", "H3 影片 · 含聲音，不含姿勢控制", ""),
+    ("lite_h3image", "高解析度改圖", "H3 Image · 多圖合成與大尺寸圖片", ""),
+];
+
+fn starter_file(rel: &str, pack: &str) -> bool {
+    let owner = pack_of(rel);
+    let vae = rel == "vae/qwen_image_vae.safetensors";
+    match pack {
+        "lite_anima" => vae || matches!(rel, "diffusion_models/anima-turbo-v1.1.safetensors" | "text_encoders/qwen_3_06b_base.safetensors"),
+        "lite_krea" | "krea2" => vae || owner == "krea2",
+        "lite_qwen" => owner == "qwen",
+        "lite_moss4" | "lite_moss9" | "moss_4b" => {
+            let small = pack != "lite_moss9";
+            (small && owner == "moss_4b") || (owner == "moss" &&
+                (rel.starts_with("diffusion_models/") || rel.starts_with("vae/") ||
+                 rel.starts_with("loras/moss/moss_speed_dmd") || (!small && rel.starts_with("text_encoders/"))))
+        }
+        "lite_h3" => owner == "h3" && !rel.starts_with("model_patches/"),
+        "lite_h3image" => in_pack(rel, "mmimage"),
+        _ => false,
+    }
+}
+
 /// 這個檔算不算這一包：pack_of 之外，跟別包共用的檔也算（MiniMax H3 Image 用的 nvfp4 文字編碼器歸 H3 影片包）
 pub fn in_pack(rel: &str, pack: &str) -> bool {
-    pack_of(rel) == pack || (pack == "mmimage" && rel.to_lowercase().ends_with(&format!("/{}", crate::h3::TE.to_lowercase())))
+    starter_file(rel, pack) || pack_of(rel) == pack || (pack == "mmimage" && rel.to_lowercase().ends_with(&format!("/{}", crate::h3::TE.to_lowercase())))
 }
 
 /// 2026-10-30 LTX-2.3 退場：以前「影片」包下載的檔（分類, 檔名）。只認這幾個名字，使用者自己放的其他 LTX 檔不碰
@@ -1874,12 +1960,25 @@ pub const LTX_LEFTOVERS: &[(&str, &str)] = &[
     ("latent_upscale_models", "ltx-2.3-spatial-upscaler-x2-1.1.safetensors"),
 ];
 
+/// 2026-12-12 Qwen3.5 9B 退場（使用者：「長期有不少負反饋」，建議使用者直接刪）：繪匣以前下載的 9B 和它的看圖檔。只認這幾個名字
+pub const NINE_B_LEFTOVERS: &[(&str, &str)] = &[
+    ("LLM", "Qwen3.5-9B-The-Defiant-Fable-Uncnr-Heretic-NEO-MAX-IQ3_M.gguf"),
+    ("LLM", "Qwen3.5-9B-Defiant-Fable-mmproj-F16.gguf"),
+    ("LLM", "Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf"),
+    ("LLM", "Qwen3.5-9B.mmproj-bf16.gguf"),
+];
+
 /// 找得到的舊 LTX 檔（路徑, 大小）：ComfyUI 的 models\<分類>＋同分類的外部模型資料夾（checkpoints 也看主模型資料夾）；
 /// junction 指到同一個檔只算一次
 fn ltx_leftovers(models: &Path, extra: &[crate::model_dirs::Dir]) -> Vec<(PathBuf, u64)> {
+    leftovers(LTX_LEFTOVERS, models, extra)
+}
+
+/// 清單裡的舊檔實際在哪（ltx_leftovers、9B 共用）
+fn leftovers(list: &[(&str, &str)], models: &Path, extra: &[crate::model_dirs::Dir]) -> Vec<(PathBuf, u64)> {
     let mut out: Vec<(PathBuf, u64)> = vec![];
     let mut seen: Vec<PathBuf> = vec![];
-    for (kind, name) in LTX_LEFTOVERS {
+    for (kind, name) in list {
         let dirs = std::iter::once(models.join(kind))
             .chain(extra.iter().filter(|d| d.kind == *kind || (*kind == "checkpoints" && d.kind == "diffusion_models")).map(|d| d.path.clone()));
         for d in dirs {
@@ -1918,7 +2017,7 @@ pub fn packs_from(body: &Value) -> Result<Vec<String>, String> {
                 if id == "pe_official" || id == "video" {
                     continue;
                 }
-                if !PACKS.iter().any(|p| p.0 == id) {
+                if !PACKS.iter().chain(STARTERS).any(|p| p.0 == id) {
                     return Err(format!("不認得的功能包：{id}"));
                 }
                 out.push(id.to_string());
@@ -1952,6 +2051,12 @@ fn missing_in(res: &Path, models: &Path, packs: &[String], extra: &[crate::model
         .collect()
 }
 
+pub(crate) fn feature_missing(res: &Path, models: &Path, data: &Path, id: &str) -> Option<Value> {
+    if !PACKS.iter().chain(STARTERS).any(|p| p.0 == id) { return None; }
+    let miss = missing_in(res, models, &[id.to_owned()], &crate::model_dirs::load(data));
+    Some(json!({"files":miss.iter().map(|m| json!({"rel":m.rel,"size":m.size})).collect::<Vec<_>>() }))
+}
+
 /// 精靈第三頁：每一包的大小、還缺多少、工具裝了沒（variant＝gpu::GpuPlan 的 variant：N 卡以外的 llama.cpp 是小很多的 Vulkan 版）
 fn pack_view(res: &Path, p: &Plan, extra: &[crate::model_dirs::Dir], variant: &str) -> Vec<Value> {
     let all = manifest(res, "full");
@@ -1959,22 +2064,23 @@ fn pack_view(res: &Path, p: &Plan, extra: &[crate::model_dirs::Dir], variant: &s
     let tools_ok = studio_tools(p).iter().all(|t| t.4);
     let llama_ok = p.llama_ok(variant);
     PACKS
-        .iter()
+        .iter().chain(STARTERS)
         .map(|(id, label, desc, req)| {
             let mine: Vec<&ModelFile> = all.iter().filter(|m| in_pack(&m.rel, id)).collect();
             let gone: Vec<ModelFile> = miss.iter().filter(|m| in_pack(&m.rel, id)).cloned().collect();
             // 工具（llama.cpp 約 1.3GB 解開後、Vulkan 版約 0.1GB；Node.js＋ffmpeg 約 0.6GB）也算進大小
             let (tool_ok, tool_bytes) = match *id {
-                "pe" => (llama_ok, if variant == "nvidia" { 1_300_000_000u64 } else { 130_000_000u64 }),
-                "pe_35b" => (llama_ok, 0),
+                "pe" | "joy" | "pe_35b" => (llama_ok, if variant == "nvidia" { 1_300_000_000u64 } else { 130_000_000u64 }),
                 "studio" => (tools_ok, 600_000_000u64),
                 _ => (true, 0),
             };
             let mut s = model_summary(&gone);
+            s["parts"] = json!(gone.iter().filter(|m| m.url.is_some()).map(|m| (&m.rel, m.size)).collect::<Vec<_>>());
+            s["tool_bytes"] = json!(if tool_ok { 0 } else { tool_bytes });
             s["bytes"] = json!(s["bytes"].as_u64().unwrap_or(0) + if tool_ok { 0 } else { tool_bytes });
             json!({"id": id, "label": label, "desc": desc, "requires": req, "files": mine.len(),
                    "total": mine.iter().map(|m| m.size).sum::<u64>() + tool_bytes,
-                   "tool": !matches!(*id, "pe" | "pe_35b" | "studio") || tool_ok, "optional": OPTIONAL_PACKS.contains(id), "missing": s})
+                   "tool": !matches!(*id, "pe" | "pe_35b" | "joy" | "studio") || tool_ok, "optional": OPTIONAL_PACKS.contains(id), "missing": s})
         })
         .collect()
 }
@@ -2013,6 +2119,7 @@ fn check(res: &Path, p: &Plan, g: &gpu::GpuPlan) -> Value {
     let data_ok = data_info["valid"] == true;
     let extra = crate::model_dirs::load(&p.data_root.join("data"));
     let ltx_left = ltx_leftovers(&p.models(), &extra);
+    let nine_left = leftovers(NINE_B_LEFTOVERS, &p.models(), &extra);
     let layout = comfy_layout_with(&p.comfy_dir, &p.opt);
     let comfy = layout.is_some();
     let wf_src = res.join("extras").join("workflows");
@@ -2092,6 +2199,7 @@ fn check(res: &Path, p: &Plan, g: &gpu::GpuPlan) -> Value {
         "model_dirs": extra.len(),
         // 以前影片包留下的 LTX-2.3 檔：精靈提醒、使用者按了才刪（/api/setup/ltx_remove）
         "ltx_leftovers": {"files": ltx_left.iter().map(|f| f.0.to_string_lossy().to_string()).collect::<Vec<_>>(), "bytes": ltx_left.iter().map(|f| f.1).sum::<u64>()},
+        "nine_b_leftovers": {"files": nine_left.iter().map(|f| f.0.to_string_lossy().to_string()).collect::<Vec<_>>(), "bytes": nine_left.iter().map(|f| f.1).sum::<u64>()},
         "packs": pack_view(res, p, &extra, variant),
         "basic_packs": BASIC_PACKS,
     })
@@ -2237,6 +2345,8 @@ fn speed_push(samples: &mut std::collections::VecDeque<(Instant, u64)>, now: Ins
         recv.saturating_sub(r0) as f64 / dt
     }
 }
+
+enum InstallJob { Engine, Studio, Packs(Vec<String>) }
 
 pub struct Setup {
     activity: std::sync::OnceLock<Arc<crate::cache::Control>>,
@@ -2482,7 +2592,7 @@ impl Setup {
             ));
         }
         let part_len = || std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-        let mut which = 0;
+        let mut routes = setup_sources::Sources::new(self,key,urls,size,sha256,part_len()).await;
         // 連續「沒有進度」的失敗次數：有收到資料就歸零（大檔在常斷線的網路上也能一段一段下完）。
         // 從來沒連上過的來源只試 3 次，連得上但一直斷的試 8 次
         let (mut fails, mut responded) = (0u32, false);
@@ -2491,7 +2601,17 @@ impl Setup {
                 return Err("已取消".into());
             }
             let before = part_len();
-            let r = self.fetch_once(key, &urls[which], &part, size).await;
+            let r = match self.fetch_once(key, &mut routes, &part, size).await {
+                Ok(Some(index)) => {
+                    routes.urls.swap(0,index);
+                    routes.current=0;
+                    self.say(format!("{} 改從 {} 續傳",self.label_of(key),host_of(&routes.urls[0])));
+                    fails=0;
+                    continue;
+                }
+                Ok(None) => Ok(()),
+                Err(e) => Err(e),
+            };
             let progressed = part_len() > before;
             let r = match r {
                 Err(Changed(got, _)) if adopt && adopted.is_none() => {
@@ -2514,6 +2634,10 @@ impl Setup {
             };
             match r {
                 Ok(()) => {
+                    self.item(key,|it|{
+                        it.remove("sources");it.remove("switch_to");it.remove("rate");
+                        it.insert("source_note".into(),json!("正在核對檔案…"));
+                    });
                     if let Some(want) = sha256 {
                         self.say(format!("{} 下載好了，核對檔案內容中…", self.label_of(key)));
                         let p = part.clone();
@@ -2531,13 +2655,17 @@ impl Setup {
                     tokio::fs::rename(&part, dest)
                         .await
                         .map_err(|e| format!("改名失敗：{e}"))?;
-                    crate::net::used(&urls[which]);
+                    crate::net::used(&routes.urls[routes.current]);
                     self.set_status(key, "done", None);
                     return Ok(adopted);
                 }
-                Err(Down(e) | NoFile(e)) if which + 1 < urls.len() => {
-                    which += 1;
-                    let next = reqwest::Url::parse(&urls[which]).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+                Err(Retry(e)) if routes.verified && routes.current+1<routes.urls.len() => {
+                    routes.current+=1;
+                    self.say(format!("{} 中斷，嘗試 {} 續傳（{e}）",self.label_of(key),host_of(&routes.urls[routes.current])));
+                }
+                Err(Down(e) | NoFile(e)) if routes.current + 1 < routes.urls.len() => {
+                    routes.current += 1;
+                    let next = reqwest::Url::parse(&routes.urls[routes.current]).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
                     self.say(format!("{}：{e} → 改從 {next} 下載", self.label_of(key)));
                 }
                 Err(Fatal(e) | NoFile(e) | Changed(_, e)) => return Err(e),
@@ -2561,7 +2689,7 @@ impl Setup {
         };
         if !responded {
             self.with(|p| {
-                for u in &urls {
+                for u in &routes.urls {
                     *p.down_hosts.entry(host_of(u)).or_default() += 1;
                 }
             });
@@ -2572,15 +2700,18 @@ impl Setup {
     async fn fetch_once(
         &self,
         key: &str,
-        url: &str,
+        routes: &mut setup_sources::Sources,
         part: &Path,
         size: Option<u64>,
-    ) -> Result<(), FetchErr> {
+    ) -> Result<Option<usize>, FetchErr> {
         let have = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
         if size == Some(have) && have > 0 {
-            return Ok(()); // 上次已經下載完、只差改名
+            return Ok(None); // 上次已經下載完、只差改名
         }
-        let mut rb = self.http.get(url);
+        routes.begin(self,key,have);
+        let url = routes.urls[routes.current].clone();
+        let url = url.as_str();
+        let mut rb = self.http.get(url).header(reqwest::header::ACCEPT_ENCODING,"identity");
         if have > 0 {
             rb = rb.header(reqwest::header::RANGE, format!("bytes={have}-"));
         }
@@ -2602,6 +2733,12 @@ impl Setup {
             } else {
                 format!("伺服器沒有給檔案（HTTP {code}，可能要登入或網址失效）")
             }));
+        }
+        if routes.verified && have>0 && matches!(code,200|416) && size.is_some_and(|n|n>have){
+            return Err(NoFile("這個來源無法續傳，已保留下載進度".into()));
+        }
+        if code==206 && size.is_some_and(|n| n==0 || have>=n || !setup_sources::valid_range(&r,have,n-1,n)){
+            return Err(NoFile("來源回傳的續傳位置或檔案大小不符".into()));
         }
         if code == 416 {
             // 伺服器說範圍不對：.part 比檔案還大，從頭來
@@ -2625,6 +2762,7 @@ impl Setup {
             }
         }
         self.item(key, |it| {
+            it.remove("source_note");
             it.insert("done".into(), json!(start));
             if let Some(t) = total {
                 it.insert("total".into(), json!(t));
@@ -2639,21 +2777,29 @@ impl Setup {
             .await
             .map_err(|e| Fatal(format!("寫入 {} 失敗：{e}", part.display())))?;
         let (mut done, mut tick) = (start, Instant::now());
+        let mut last_data=Instant::now();
         loop {
             if self.cancel.load(Ordering::SeqCst) {
                 let _ = f.flush().await;
                 return Err(Fatal("已取消".into()));
             }
-            let chunk = match tokio::time::timeout(Duration::from_secs(90), r.chunk()).await {
-                Ok(Ok(Some(c))) => c,
+            let chunk = match tokio::time::timeout(Duration::from_secs(1), r.chunk()).await {
+                Ok(Ok(Some(c))) => {last_data=Instant::now();c},
                 Ok(Ok(None)) => break,
                 Ok(Err(e)) => {
-                    let _ = f.flush().await;
+                    f.flush().await.map_err(|e|Fatal(e.to_string()))?;
                     return Err(Retry(crate::net::explain(&e, url)));
                 }
+                Err(_) if last_data.elapsed()>=Duration::from_secs(60)=>{
+                    f.flush().await.map_err(|e|Fatal(e.to_string()))?;
+                    return Err(Retry("60 秒沒有收到資料".into()));
+                }
                 Err(_) => {
-                    let _ = f.flush().await;
-                    return Err(Retry("90 秒沒有收到資料".into()));
+                    if let Some(i)=routes.update(self,key,done,total.unwrap_or(0)).await{
+                        f.flush().await.map_err(|e|Fatal(e.to_string()))?;
+                        return Ok(Some(i));
+                    }
+                    continue;
                 }
             };
             f.write_all(&chunk)
@@ -2663,6 +2809,12 @@ impl Setup {
             self.with(|p| p.recv += chunk.len() as u64);
             if tick.elapsed() > Duration::from_millis(400) {
                 tick = Instant::now();
+                if total!=Some(done) {
+                    if let Some(i)=routes.update(self,key,done,total.unwrap_or(0)).await{
+                        f.flush().await.map_err(|e|Fatal(e.to_string()))?;
+                        return Ok(Some(i));
+                    }
+                }
                 self.item(key, |it| {
                     it.insert("done".into(), json!(done));
                 });
@@ -2676,7 +2828,7 @@ impl Setup {
         if let Some(t) = total.filter(|&t| t != done) {
             return Err(Retry(format!("大小不符：收到 {done}，應該是 {t}")));
         }
-        Ok(())
+        Ok(None)
     }
 
     // ------------------------------------------------------------ 安裝流程
@@ -2694,13 +2846,22 @@ impl Setup {
     }
 
     /// packs＝要裝的功能包；None＝只補影音工作台的工具（剪輯台的「下載剪輯工具」）
-    async fn run(self: Arc<Self>, plan: Plan, packs: Option<Vec<String>>) {
+    async fn run(self: Arc<Self>, plan: Plan, job: InstallJob) {
         self.cancel.store(false, Ordering::SeqCst);
         // 安裝期間不讓電腦睡著；這個函式怎麼結束（完成、取消、失敗）guard 都會放掉
         let _awake = SleepGuard::start();
         // 放在另一個工作裡跑：裡面就算出錯當掉，這裡也一定會把「安裝中」清掉，不會卡住
         let me = self.clone();
-        let r = match tokio::spawn(async move { me.run_steps(&plan, packs.as_deref()).await }).await {
+        let r = match tokio::spawn(async move { match job {
+                InstallJob::Studio => me.run_steps(&plan, None).await,
+                InstallJob::Packs(packs) => me.run_steps(&plan, Some(&packs)).await,
+                InstallJob::Engine => {
+                    let variant = gpu::current_plan().variant;
+                    if plan.llama_ok(variant) { return Ok(()); }
+                    me.queue_engine(variant);
+                    me.install_engine(&plan, variant).await
+                }
+            } }).await {
             Ok(r) => r,
             Err(e) => {
                 self.problem(format!("安裝程式內部錯誤：{e}"));
@@ -2756,6 +2917,59 @@ impl Setup {
         }
     }
 
+    fn queue_engine(&self, variant: &str) {
+        let llama = llama_files(variant);
+        for (u, n) in llama {
+            self.add_item(basename(u), &format!("下載 {}", basename(u)), *n);
+        }
+        self.add_item("llama.unpack", "解壓縮 llama.cpp", 0);
+    }
+
+    async fn install_engine(&self, p: &Plan, variant: &str) -> Result<(), Cancelled> {
+        let llama = llama_files(variant);
+        self.phase(if variant == "nvidia" { "下載 llama.cpp（AI 改寫用）" } else { "下載 llama.cpp Vulkan 版（AI 改寫用）" });
+        let mut zips = vec![];
+        for (u, n) in llama {
+            self.check_cancel()?;
+            let z = p.dl().join(basename(u));
+            match self.fetch(basename(u), u, &z, Some(*n), &p.data_root).await {
+                Ok(()) => zips.push(z),
+                Err(e) => {
+                    self.check_cancel()?;
+                    self.set_status(basename(u), "error", Some(e.clone()));
+                    self.problem(format!("llama.cpp 下載失敗：{e}"));
+                }
+            }
+        }
+        if zips.len() == llama.len() {
+            self.set_status("llama.unpack", "run", None);
+            let bin = p.node().join("bin");
+            let zs = zips.clone();
+            self.phase("驗證 SHA-256 並測試引擎啟動");
+            let cancel = self.cancel.clone();
+            match tokio::task::spawn_blocking(move || health::activate(&zs, &bin, &cancel))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+            {
+                Ok(()) => {
+
+                    self.set_status("llama.unpack", "done", None);
+                    self.stash(&zips, &p.data_root);
+                    let _ = std::fs::remove_dir(p.dl()); // 空了才會刪得掉
+                }
+                Err(e) => {
+                    // 壓縮檔是這次自己下載的：壞掉就丟掉，下次重新下載（不然會一直「已經有了」然後一直解失敗）
+                    for z in &zips {
+                        let _ = std::fs::remove_file(z);
+                    }
+                    self.set_status("llama.unpack", "error", Some(e.clone()));
+                    self.problem(format!("llama.cpp 安裝失敗（下次會重新下載）：{e}"));
+                }
+            }
+        }
+        self.check_cancel()
+    }
+
     async fn run_steps(&self, p: &Plan, packs: Option<&[String]>) -> Result<(), Cancelled> {
         // 只補影音工作台的工具（剪輯台頁面的「下載剪輯工具」按鈕）
         let Some(packs) = packs else {
@@ -2775,7 +2989,6 @@ impl Setup {
         // A 卡、Intel 下載各自的 ComfyUI 版本（實驗性），N 卡以外的 llama.cpp 用 Vulkan 版；沒有能用的顯示卡用 NVIDIA 版＋CPU
         let g = gpu::current_plan();
         let variant = g.variant;
-        let llama = llama_files(variant);
         let need_comfy = !comfy_ok(&p.comfy_dir);
         if need_comfy && !g.own && variant != "unknown" && !cfg!(windows) {
             // Linux：可攜式 Python＋原始碼＋pip 裝 PyTorch（install_comfy_linux）
@@ -2822,19 +3035,16 @@ impl Setup {
         self.add_item("comfy_moss", "ComfyUI 的 MOSS-Image 支援", 0);
         // 工具跟著功能包：AI 改寫要 llama.cpp、影音工作台要 Node.js／ffmpeg
         let extras = has("studio");
-        let need_llama = has("pe") && !p.llama_ok(variant);
+        let need_llama = (has("pe") || has("pe_35b") || has("joy")) && !p.llama_ok(variant);
         if need_llama {
-            for (u, n) in llama {
-                self.add_item(basename(u), &format!("下載 {}", basename(u)), *n);
-            }
-            self.add_item("llama.unpack", "解壓縮 llama.cpp", 0);
+            self.queue_engine(variant);
         }
         if extras {
             for t in studio_tools(p).iter().filter(|t| !t.4) {
                 self.add_item(t.0, &format!("下載 {}", t.3), t.1 .1);
             }
         }
-        for (f, n) in TAGGER_FILES {
+        for (f, n) in TAGGER_FILES.iter().filter(|_| !packs.iter().any(|id| id.starts_with("lite_"))) {
             self.add_item(&format!("tagger/{f}"), &format!("反推模型 {f}"), *n);
         }
         self.add_item("lora_meta", "LoRA 說明與觸發詞", 0);
@@ -2951,43 +3161,7 @@ impl Setup {
 
         // 4. llama.cpp（勾了 AI 改寫才裝）
         if need_llama {
-            self.phase(if variant == "nvidia" { "下載 llama.cpp（AI 改寫用）" } else { "下載 llama.cpp Vulkan 版（AI 改寫用）" });
-            let mut zips = vec![];
-            for (u, n) in llama {
-                self.check_cancel()?;
-                let z = p.dl().join(basename(u));
-                match self.fetch(basename(u), u, &z, Some(*n), &p.data_root).await {
-                    Ok(()) => zips.push(z),
-                    Err(e) => {
-                        self.check_cancel()?;
-                        self.set_status(basename(u), "error", Some(e.clone()));
-                        self.problem(format!("llama.cpp 下載失敗：{e}"));
-                    }
-                }
-            }
-            if zips.len() == llama.len() {
-                self.set_status("llama.unpack", "run", None);
-                let bin = p.node().join("bin");
-                let zs = zips.clone();
-                match tokio::task::spawn_blocking(move || unpack_all(&zs, &bin))
-                    .await
-                    .unwrap_or_else(|e| Err(e.to_string()))
-                {
-                    Ok(()) => {
-                        self.set_status("llama.unpack", "done", None);
-                        self.stash(&zips, &p.data_root);
-                        let _ = std::fs::remove_dir(p.dl()); // 空了才會刪得掉
-                    }
-                    Err(e) => {
-                        // 壓縮檔是這次自己下載的：壞掉就丟掉，下次重新下載（不然會一直「已經有了」然後一直解失敗）
-                        for z in &zips {
-                            let _ = std::fs::remove_file(z);
-                        }
-                        self.set_status("llama.unpack", "error", Some(e.clone()));
-                        self.problem(format!("llama.cpp 解壓縮失敗（下次會重新下載）：{e}"));
-                    }
-                }
-            }
+            self.install_engine(p, variant).await?;
         }
 
         // 5. 影音工作台的工具（勾了影音工作台才裝）
@@ -2997,7 +3171,7 @@ impl Setup {
 
         // 6. 反推模型
         self.phase("下載反推模型");
-        for (f, n) in TAGGER_FILES {
+        for (f, n) in TAGGER_FILES.iter().filter(|_| !packs.iter().any(|id| id.starts_with("lite_"))) {
             self.check_cancel()?;
             let key = format!("tagger/{f}");
             if let Err(e) = self
@@ -3100,6 +3274,16 @@ impl Setup {
                     "{nosrc} 個模型沒有下載來源（進度頁裡標紅色的那幾項），要自己下載好，放進 ComfyUI 的 models 資料夾裡對應的子資料夾"
                 ));
             }
+        }
+        self.check_cancel()?;
+        self.phase("重新檢查所選功能和引擎");
+        let remaining = missing_in(&self.res, &p.models(), packs, &crate::model_dirs::load(&p.data_root.join("data")));
+        if !remaining.is_empty() {
+            self.problem(format!("複檢仍缺 {} 個檔案：{}", remaining.len(),
+                remaining.iter().take(3).map(|m| m.rel.as_str()).collect::<Vec<_>>().join("、")));
+        }
+        if has("pe") || has("pe_35b") || has("joy") {
+            if let Err(e) = health::check_binary(&p.node().join("bin")) { self.problem(e); }
         }
         Ok(())
     }
@@ -3631,6 +3815,9 @@ impl ItemProgress {
     }
 }
 
+#[path = "setup_sources.rs"]
+pub(crate) mod setup_sources;
+
 enum FetchErr {
     Retry(String),
     Fatal(String),
@@ -4007,7 +4194,7 @@ async fn api_check(State(s): S, Json(body): Json<Value>) -> Response {
     )
 }
 
-/// 刪掉以前影片包留下的 LTX-2.3 檔（精靈裡使用者按了「刪掉」）：{data_root, comfy_dir…}，伺服器自己重新找一次，不收網頁送來的路徑
+/// 刪掉以前影片包留下的 LTX-2.3 檔，或 {which:"9b"} 舊的 Qwen3.5 9B（精靈裡使用者按了「刪掉」）：{data_root, comfy_dir…}，伺服器自己重新找一次，不收網頁送來的路徑
 async fn api_ltx_remove(State(s): S, Json(body): Json<Value>) -> Response {
     let p = match plan_from(&body) {
         Ok(p) => p,
@@ -4017,7 +4204,8 @@ async fn api_ltx_remove(State(s): S, Json(body): Json<Value>) -> Response {
         return bad("正在安裝，等裝完再刪");
     }
     let extra = crate::model_dirs::load(&p.data_root.join("data"));
-    let files = ltx_leftovers(&p.models(), &extra);
+    // {which:"9b"}＝舊的 Qwen3.5 9B（2026-12-12 起），其他＝舊 LTX
+    let files = if body["which"] == "9b" { leftovers(NINE_B_LEFTOVERS, &p.models(), &extra) } else { ltx_leftovers(&p.models(), &extra) };
     let (freed, fails) = tokio::task::spawn_blocking(move || remove_ltx(&files)).await.unwrap_or_default();
     reply(json!({"freed": freed, "fails": fails}))
 }
@@ -4153,7 +4341,11 @@ async fn api_net_set(Json(body): Json<Value>) -> Response {
 
 /// POST：每個下載來源連不連得到（同時測，最多約 15 秒）。Hugging Face 不通、鏡像通 → 之後的下載先用鏡像
 async fn api_net_test(State(s): S) -> Response {
-    let tests = net_targets().into_iter().map(|(id, label, url)| {
+    let mut targets=net_targets();
+    if let Some(url)=crate::net::mirrors().values().min(){
+        targets.push(("ms","魔搭 ModelScope（部分模型）",url.clone()));
+    }
+    let tests = targets.into_iter().map(|(id, label, url)| {
         let h = s.http.clone();
         async move {
             let mut v = crate::net::probe(&h, &url).await;
@@ -4196,7 +4388,7 @@ async fn api_model_dirs(Json(body): Json<Value>) -> Response {
 
 async fn api_run(State(s): S, Json(body): Json<Value>) -> Response {
     // {only: "tools"}：只補影音工作台的工具，位置用已經記住的設定
-    if body["only"].as_str() == Some("tools") {
+    if matches!(body["only"].as_str(), Some("tools" | "engine")) {
         let Some(c) = s.config().filter(|c| c.problem().is_none()) else {
             return bad("還沒完成安裝：先跑一次安裝精靈");
         };
@@ -4208,7 +4400,7 @@ async fn api_run(State(s): S, Json(body): Json<Value>) -> Response {
             comfy_dir: c.comfy_dir,
             opt: PyOpt::prefs(),
         };
-        tokio::spawn(s.clone().run(p, None));
+        tokio::spawn(s.clone().run(p, if body["only"] == "engine" { InstallJob::Engine } else { InstallJob::Studio }));
         return reply(json!({"ok": true}));
     }
     let p = match plan_from(&body) {
@@ -4236,7 +4428,7 @@ async fn api_run(State(s): S, Json(body): Json<Value>) -> Response {
         s.with(|p| p.running = false);
         return bad(e);
     }
-    tokio::spawn(s.clone().run(p, Some(packs)));
+    tokio::spawn(s.clone().run(p, InstallJob::Packs(packs)));
     reply(json!({"ok": true}))
 }
 
@@ -4341,6 +4533,19 @@ async fn api_status(State(s): S) -> Response {
     reply(s.status())
 }
 
+async fn api_source(State(s): S, Json(body): Json<Value>) -> Response {
+    let (Some(key),Some(host))=(body["key"].as_str(),body["host"].as_str()) else {return bad("請選擇檔案與來源")};
+    let mut accepted=false;
+    s.item(key,|it|{
+        if it["status"]=="run" && it.get("sources").and_then(Value::as_array).is_some_and(|a|a.iter().any(|x|x==host)) {
+            it.insert("switch_to".into(),json!(host));
+            accepted=true;
+        }
+    });
+    if !accepted{return bad("此檔案目前無法切換到指定來源")}
+    reply(json!({"ok":true}))
+}
+
 async fn api_cancel(State(s): S) -> Response {
     s.cancel.store(true, Ordering::SeqCst);
     reply(json!({"ok": true}))
@@ -4369,9 +4574,11 @@ pub fn router(setup: Arc<Setup>, web: &Path) -> Router {
     Router::new()
         .route("/setup", get(move || setup_page(page.clone())))
         .route("/api/setup/scan", get(api_scan))
+        .route("/api/setup/health", get(health::report))
         .route("/api/setup/check", post(api_check))
         .route("/api/setup/run", post(api_run))
         .route("/api/setup/status", get(api_status))
+        .route("/api/setup/source", post(api_source))
         .route("/api/setup/cancel", post(api_cancel))
         .route("/api/setup/finish", post(api_finish))
         .route("/api/setup/model_scan", post(api_model_scan))
@@ -4977,19 +5184,38 @@ mod tests {
         assert_eq!((freed, fails.len()), (12, 0));
         assert!(ltx_leftovers(&models, &extra).is_empty());
         assert!(models.join("checkpoints").join("ltx-2.3-my-own.safetensors").is_file(), "使用者自己的檔不能刪");
+        // 2026-12-12 舊 9B：LLM 資料夾＋外部 LLM 資料夾，只認清單上的名字，Qwen4／Embedding 不碰
+        let llm = models.join("LLM");
+        let ext_llm = root.join("ext_llm");
+        for (dir, name) in [(llm.clone(), "Qwen3.5-9B-The-Defiant-Fable-Uncnr-Heretic-NEO-MAX-IQ3_M.gguf"),
+                            (ext_llm.clone(), "Qwen3.5-9B-Defiant-Fable-mmproj-F16.gguf"),
+                            (llm.clone(), "Qwen4-35B-A3B-abliterated-UD-IQ4_XS-00001-of-00002.gguf"),
+                            (llm.clone(), "Qwen3-Embedding-0.6B-Q8_0.gguf")] {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(name), b"12").unwrap();
+        }
+        let extra = vec![crate::model_dirs::Dir { kind: "LLM".into(), path: ext_llm, source: "manual".into(), added: String::new() }];
+        let nine = leftovers(NINE_B_LEFTOVERS, &models, &extra);
+        assert_eq!(nine.len(), 2, "{nine:?}");
+        assert_eq!(remove_ltx(&nine), (4, vec![]));
+        assert!(llm.join("Qwen4-35B-A3B-abliterated-UD-IQ4_XS-00001-of-00002.gguf").is_file() && llm.join("Qwen3-Embedding-0.6B-Q8_0.gguf").is_file());
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    /// 升級換新 9B 要下載的：AI 改寫包裡的語言模型檔（9B、它的看圖檔、挑段模型），不含選配的 35B、官方 PE
+    /// 功能包：完整版每個檔都有歸包；models_basic.json 跟 BASIC_PACKS 一致；舊的 models 參數照樣能用
     #[test]
-    fn llm_pack_files_are_the_9b_set() {
-        let names: Vec<String> = llm_pack_files(&crate::paths::default_res()).into_iter().map(|f| f.0).collect();
-        assert!(names.iter().any(|n| n.contains("Defiant-Fable") && !n.contains("mmproj")), "{names:?}");
-        assert!(names.iter().any(|n| n.contains("Defiant-Fable-mmproj")), "{names:?}");
-        assert!(!names.iter().any(|n| n.contains("35B") || n.to_lowercase().starts_with("pe_") || n.contains('/')), "{names:?}");
+    fn starter_manifests() {
+        let res = Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources");
+        let files = manifest(&res, "full");
+        for (id, count) in [("lite_anima",3), ("lite_krea",3), ("lite_qwen",3), ("lite_moss4",5), ("lite_moss9",4), ("lite_h3",4), ("lite_h3image",3), ("joy",2)] {
+            assert_eq!(packs_from(&json!({"packs":[id]})).unwrap(), [id]);
+            let picked: Vec<_> = files.iter().filter(|m| in_pack(&m.rel,id)).collect();
+            assert_eq!(picked.len(), count, "{id}");
+            assert!(picked.iter().all(|m| m.url.is_some() && m.sha256.is_some()), "{id}");
+        }
+        assert!(!in_pack("text_encoders/qwen3.5_9b_w4a8_gptq.safetensors","lite_moss4"));
     }
 
-    /// 功能包：完整版每個檔都有歸包；models_basic.json 跟 BASIC_PACKS 一致；舊的 models 參數照樣能用
     #[test]
     fn packs_cover_manifests() {
         let res = crate::paths::default_res();
@@ -5040,7 +5266,7 @@ mod tests {
         // 去色帶在合集包，生成頁 gen.js MOSS_DEBAND 用的就是這個路徑
         assert!(bundle.iter().any(|m| m.rel == "loras/moss/Excellent-Loras/SFT伪影修复/moss_image_sft_banding_fix_L37-41_bf16.safetensors"));
         // 2026-10-30 LTX 退場：影片包（10Eros v1.5、gemma、LTX 放大）整個拿掉，舊網頁送來的 video 安靜略過
-        assert_eq!(OPTIONAL_PACKS, ["pe_35b", "h3", "moss_4b", "moss_loras", "mmimage", "mmimage_hq"]);
+        assert_eq!(OPTIONAL_PACKS, ["pe_35b", "h3", "moss_4b", "moss_loras", "mmimage", "mmimage_hq", "joy"]);
         // MiniMax H3 Image：w4a8＋VAE 在基本包，共用的 nvfp4 文字編碼器兩包都算；H3 影片的檔不能被搶走
         let mm: Vec<&str> = full.iter().map(|m| m.rel.as_str()).filter(|r| in_pack(r, "mmimage")).collect();
         assert_eq!(mm.len(), 3, "{mm:?}");
@@ -5071,7 +5297,17 @@ mod tests {
         // 35B 是選配，要先有 AI 改寫包（llama.cpp）
         assert_eq!(pack_of("LLM/Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-APEX-I-Compact.gguf"), "pe_35b");
         assert_eq!(pack_of("LLM/mmproj-Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-APEX-F16.gguf"), "pe_35b");
-        assert_eq!(packs_from(&json!({"packs": ["pe_35b"]})).unwrap(), vec!["pe_35b", "pe"]);
+        assert_eq!(packs_from(&json!({"packs": ["pe_35b"]})).unwrap(), vec!["pe_35b"]);
+        // 2026-12-12 起 AI 改寫包＝Qwen4 35B 兩個分檔＋看圖檔＋Embedding（不能被「名字有 35b」搶進 Qwen3.6 那包），網址鎖 commit、有 SHA256；9B 拿掉了
+        let pe: Vec<&ModelFile> = full.iter().filter(|m| in_pack(&m.rel, "pe")).collect();
+        assert_eq!(pe.iter().filter(|m| m.rel.contains("Qwen4")).count(), 3);
+        assert!(pe.iter().all(|m| m.sha256.is_some() && m.url.as_deref().is_some_and(|u| u.contains("/resolve/") && !u.contains("/resolve/main/"))));
+        assert!(!full.iter().any(|m| m.rel.contains("Qwen3.5-9B")), "9B 還在安裝清單");
+        assert_eq!(pack_of("LLM/Qwen4-35B-A3B-abliterated-UD-IQ4_XS-00002-of-00002.gguf"), "pe");
+        assert_eq!(parse_llama_build("version: 1.1.1-dev (build 13171, commit 88405c1af)\nbuilt with Clang"), 13171);
+        assert_eq!(parse_llama_build("version: 0.6.0-dev (build 11505, commit ff5888f99)"), 11505);
+        assert_eq!(parse_llama_build("garbage"), 0);
+        assert!(LLAMA_BUILD >= LLAMA_MIN_BUILD && LLAMA.iter().chain(LLAMA_VULKAN).chain(LLAMA_LINUX).chain(LLAMA_LINUX_VULKAN).all(|(u, _)| u.contains(&format!("/b{LLAMA_BUILD}/"))));
         // 要先有的那一包會自動補上
         let v = packs_from(&json!({"packs": ["qwen_loras", "qwen_pose"]})).unwrap();
         assert_eq!(v, vec!["qwen_loras", "qwen_pose", "qwen"]);
@@ -5098,9 +5334,10 @@ mod tests {
                 }
             }
         }
-        let (name, size, url, sha) = mmproj_source(&res, "qwen3.5").expect("9B 的 mmproj");
-        // 2026-10-29 起預設 9B 換成 Defiant Fable；它的看圖檔在 HF 上叫 mmproj-F16.gguf，存檔時用清單裡的名字
-        assert_eq!(name, "Qwen3.5-9B-Defiant-Fable-mmproj-F16.gguf");
+        // 2026-12-12 起預設改 Qwen4 35B（9B 退場、清單沒有它的看圖檔了）；Qwen4 的看圖檔在 HF 上叫 mmproj-F16.gguf，存檔時用清單裡的名字
+        assert!(mmproj_source(&res, "qwen3.5").is_none());
+        let (name, size, url, sha) = mmproj_source(&res, "qwen4").expect("Qwen4 的 mmproj");
+        assert_eq!(name, "mmproj-Qwen4-35B-A3B-F16.gguf");
         assert!(size > 500_000_000 && url.contains("/resolve/") && url.ends_with("/mmproj-F16.gguf") && sha.is_some());
         assert_eq!(pack_of(&format!("LLM/{name}")), "pe");
         // 2026-10-29 起 35B 是選配包，它的看圖檔也在清單裡：有 35B 主檔、缺 mmproj 時可以自動補

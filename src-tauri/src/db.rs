@@ -371,6 +371,15 @@ impl Db {
         Ok(())
     }
 
+    /// 等節點回覆時可能已收到完工事件。只允許尚未結束的任務轉為取消。
+    pub fn cancel_open_job(&self, pid: &str, include_running: bool) -> DbResult<bool> {
+        Ok(self.lock().execute(
+            "UPDATE jobs SET status='cancelled', error=NULL, finished=?
+             WHERE id=? AND (status='queued' OR (? AND status='running'))",
+            params![now(), pid, include_running],
+        )? == 1)
+    }
+
     pub fn open_jobs(&self) -> DbResult<Vec<String>> {
         Ok(self
             .q(
@@ -776,9 +785,10 @@ impl Db {
     /// 漫畫台某個作品畫過的整頁（kind=page）和修好角色的整頁（kind=fix，src＝修的是哪一頁），新的在前
     pub fn comic_images(&self, comic_id: &str) -> DbResult<Vec<Row>> {
         self.q(
-            "SELECT id, seed, created, json_extract(params, '$.comic.kind') AS kind, json_extract(params, '$.comic.from') AS src \
+            "SELECT id, seed, created, json_extract(params, '$.comic.kind') AS kind, json_extract(params, '$.comic.from') AS src, \
+             json_extract(params, '$.comic.family') AS family \
              FROM images WHERE deleted=0 AND json_extract(params, '$.comic.id')=? \
-             AND json_extract(params, '$.comic.kind') IN ('page', 'fix') ORDER BY id DESC LIMIT 300",
+             AND json_extract(params, '$.comic.kind') IN ('page', 'fix', 'fill') ORDER BY id DESC LIMIT 300",
             [comic_id],
         )
     }
@@ -1116,6 +1126,22 @@ impl Db {
         }
         self.run("DELETE FROM lora_meta WHERE name='__ckpt_index__'", [])?;
         Ok(n)
+    }
+
+    /// 批次寫入 LoRA 備註：整批包在同一個 transaction 一次 commit。
+    /// 開站 merge_lora_notes 逐筆 autocommit 會形成一條持續數秒的寫入流
+    /// （每筆一次 commit＋fsync），期間其他連線的寫入會被餓死逾時
+    /// （Windows CI 的 database is locked）。
+    pub fn set_lora_meta_many(&self, items: &[(String, Value)]) -> DbResult<()> {
+        let con = self.lock();
+        let tx = con.unchecked_transaction()?;
+        for (name, data) in items {
+            tx.execute(
+                "INSERT OR REPLACE INTO lora_meta(name, data) VALUES(?,?)",
+                params![name, dumps(data)],
+            )?;
+        }
+        tx.commit()
     }
 }
 
