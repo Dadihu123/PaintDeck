@@ -43,6 +43,32 @@ async fn serve_station(app: anima_app::server::Shared) -> String {
     format!("http://{addr}")
 }
 
+#[tokio::test]
+async fn agent_compute_settings_roundtrip() {
+    let base = station("agent_compute_settings").await;
+    let read = || async {
+        let st: Value = reqwest::get(format!("{base}/api/state")).await.unwrap().json().await.unwrap();
+        st["settings"]["agent_compute"].clone()
+    };
+    let defaults = json!({"cpu_moe":null,"threads":null,"batch_threads":null});
+    assert_eq!(read().await, defaults);
+    let key = "adult_vision@35b:demo.gguf";
+    let custom = json!({"fit_mib":1536,"kv":8,"ctx":16384,"threads":null,"batch_threads":null,"cpu_moe":null});
+    assert_eq!(post(&base,"/api/settings",json!({"agent_profile":key,"agent_compute":custom})).await.0,200);
+    let st:Value = reqwest::get(format!("{base}/api/state")).await.unwrap().json().await.unwrap();
+    assert_eq!(st["settings"]["agent_profiles"][key],custom);
+    assert_eq!(read().await,defaults);
+    assert_eq!(post(&base,"/api/pe/compute",json!({"action":"test","cfg":{"ctx":7}})).await.0,400);
+    for cfg in [json!({"fit_mib":1280,"cpu_moe":null,"threads":null,"batch_threads":null}),
+                json!({"cpu_moe":37,"threads":6,"batch_threads":8}),
+                json!({"cpu_moe":0,"threads":null,"batch_threads":null}), defaults] {
+        assert_eq!(post(&base, "/api/settings", json!({"agent_compute":cfg})).await.0, 200);
+        assert_eq!(post(&base, "/api/settings", json!({"agent_compute":{"cpu_moe":100}})).await.0, 400);
+        assert_eq!(post(&base, "/api/settings", json!({"pe_idle":120})).await.0, 200);
+        assert_eq!(read().await, cfg);
+    }
+}
+
 async fn post(base: &str, path: &str, body: Value) -> (u16, Value) {
     let r = reqwest::Client::new()
         .post(format!("{base}{path}"))
@@ -134,6 +160,38 @@ async fn model_delete_trash_moves_file_instead_of_removing() {
     let moved = response["moved_to"].as_str().expect("trash 模式要回搬去哪裡");
     assert!(moved.contains("待刪除"), "搬到待刪除底下：{moved}");
     assert!(std::path::Path::new(moved).is_file(), "搬過去的檔案要真的在：{moved}");
+}
+
+#[tokio::test]
+async fn model_center_batch_checks_content_and_confirmation() {
+    let base = station("model_center_batch").await;
+    let root = std::env::temp_dir().join("anima_route_test/model_center_batch/comfy/models/loras");
+    std::fs::create_dir_all(&root).unwrap();
+    for (name, bytes) in [("a.pt", b"aaa"), ("b.pt", b"aaa"), ("c.pt", b"bbb")] {
+        std::fs::write(root.join(name), bytes).unwrap();
+    }
+    let route = "/api/models/center";
+    let catalog = import_get(&base, route).await;
+    let rows = catalog["files"].as_array().unwrap();
+    let ids: Vec<_> = ["a.pt","b.pt","c.pt"].iter().map(|name| {
+        rows.iter().find(|f| f["name"] == *name && f["kind"] == "loras").unwrap()["id"].clone()
+    }).collect();
+    let (status, hashes) = post(&base, route, json!({"action":"hash","ids":ids})).await;
+    assert_eq!(status, 200, "{hashes}");
+    let hash = |name: &str| hashes["done"].as_array().unwrap().iter().find(|f| f["name"] == name).unwrap()["sha256"].clone();
+    assert_eq!(hash("a.pt"), hash("b.pt"));
+    assert_ne!(hash("a.pt"), hash("c.pt"));
+    assert_eq!(post(&base, route, json!({"action":"delete","ids":ids})).await.0, 400);
+    std::fs::write(root.join("c.pt"), b"new file").unwrap();
+    let (_, result) = post(&base, route, json!({"action":"trash","ids":ids})).await;
+    assert_eq!(result["done"].as_array().unwrap().len(), 2, "{result}");
+    assert_eq!(result["errors"][0]["id"], ids[2]);
+    assert_eq!(std::fs::read(root.join("c.pt")).unwrap(), b"new file");
+    let catalog = import_get(&base, route).await;
+    let trash: Vec<_> = catalog["files"].as_array().unwrap().iter().filter(|f| f["removed"] == true).map(|f| &f["id"]).collect();
+    let (_, result) = post(&base, route, json!({"action":"restore","ids":trash})).await;
+    assert_eq!(result["done"].as_array().unwrap().len(), 2);
+    assert_eq!(std::fs::read(root.join("a.pt")).unwrap(), b"aaa");
 }
 
 #[tokio::test]
@@ -1394,6 +1452,9 @@ async fn remote_node_ssh_config_and_remote_models_listing() {
             axum::routing::get(|axum::extract::Path(node): axum::extract::Path<String>| async move {
                 let body = match node.as_str() {
                     "UNETLoader" => json!({"UNETLoader": {"input": {"required": {"unet_name": [["moss/moss_image_sft_int8_convrot.safetensors", "qwen_image_2.1_turbo_int8_convrot.safetensors"]]}}}}),
+                    "UnetLoaderGGUF" => json!({node: {"input": {"required": {"unet_name": ["COMBO", {"options": [
+                        "anima-turbo-Q4.gguf", "anima-turbo-Q4.gguf", "Animagine-XL.gguf", "qwen-image-2512.gguf"
+                    ]}]}}}}),
                     "CheckpointLoaderSimple" => json!({"CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [["illustriousXL_v20.safetensors"]]}}}}),
                     "LoraLoaderModelOnly" => json!({"LoraLoaderModelOnly": {"input": {"required": {"lora_name": [["moss/remote_char.safetensors", "custom_remote.safetensors"]]}}}}),
                     "UpscaleModelLoader" => json!({"UpscaleModelLoader": {"input": {"required": {"model_name": [["4x-AnimeSharp.safetensors"]]}}}}),
@@ -1471,6 +1532,12 @@ async fn remote_node_ssh_config_and_remote_models_listing() {
     assert_eq!(resp["models"]["unet_family"]["moss/moss_image_sft_int8_convrot.safetensors"], "moss");
     assert_eq!(resp["models"]["unet_family"]["qwen_image_2.1_turbo_int8_convrot.safetensors"], "qwen21");
     assert_eq!(resp["models"]["unet_family"]["illustriousXL_v20.safetensors"], "sdxl");
+    let models = &resp["models"];
+    assert_eq!(models["gguf_loader"], true);
+    assert_eq!(models["unets"].as_array().unwrap().iter().filter(|v| **v == "anima-turbo-Q4.gguf").count(), 1);
+    assert_eq!(models["unet_family"]["anima-turbo-Q4.gguf"], "anima");
+    assert_eq!(models["unet_family"]["Animagine-XL.gguf"], "other");
+    assert_eq!(models["unet_family"]["qwen-image-2512.gguf"], "other");
     let loras = resp["models"]["loras"].as_array().unwrap();
     assert_eq!(loras.iter().find(|l| l["name"] == "moss/remote_char.safetensors").unwrap()["family"], "moss");
     assert_eq!(loras.iter().find(|l| l["name"] == "custom_remote.safetensors").unwrap()["family"], "other");

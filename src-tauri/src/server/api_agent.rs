@@ -196,9 +196,6 @@ pub async fn say(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     if text.is_empty() && images.is_empty() {
         return Err(bad("要先說想畫什麼"));
     }
-    if text.chars().count() > 4000 {
-        return Err(bad("太長了（上限四千字）"));
-    }
     let mut id = tx(&b["id"]);
     if id.is_empty() || app.agent.store.session(&id).is_none() {
         let mut s = ag::blank_session(&b["settings"]);
@@ -206,6 +203,13 @@ pub async fn say(State(app): State<Shared>, Body(b): Body) -> ApiResult {
         id = tx(&s["id"]);
     } else if b["settings"].is_object() {
         update(&app, &id, |s| merge_settings(s, &b["settings"])).await?;
+    }
+    let current = load(&app, &id)?;
+    if current["settings"]["positive_mode"] == "exact" && tx(&current["settings"]["positive"]).trim().is_empty() {
+        return Err(bad("只用原文需要先填寫正面提示詞"));
+    }
+    if current["prompt_review"].is_object() {
+        return Err(bad("請先確認或取消這一輪的提示詞"));
     }
     // 附的圖編號：整個對話接著數（模型看到的是 User image N）
     let before = load(&app, &id)?["events"].as_array().map(|e| ag::user_images(e).len()).unwrap_or(0);
@@ -219,6 +223,7 @@ pub async fn say(State(app): State<Shared>, Body(b): Body) -> ApiResult {
         .collect();
     let user_ev = |mid: bool| {
         let mut e = json!({"kind": "user", "text": text});
+        if !mid && b["review_only"]==true {e["review_only"]=json!(true);}
         if let Some(n) = app.pe.poses.term_note(&text) {
             e["pose"] = n;
         }
@@ -236,6 +241,9 @@ pub async fn say(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     }
     let s = load(&app, &id)?;
     let st = &s["settings"];
+    if b["review_only"]==true && (st["mode"]=="prompt" || !s["events"].as_array().and_then(|es|es.last()).is_some_and(|e|e["skipped_review"]==true)) {
+        return Err(bad("這輪已處理，請重新整理對話"));
+    }
     let words = st["mode"] == "prompt";
     if !words && !st["base"].is_object() {
         return Err(bad("還沒選生圖模型：按「用生成頁目前的設定」"));
@@ -273,8 +281,12 @@ fn start(app: &Shared, id: &str) -> Result<(), ApiError> {
     start_with(app, id, None)
 }
 
-/// pending＝使用者剛准的工具 {tool, args}：先做它再接著想
-fn start_with(app: &Shared, id: &str, pending: Option<Value>) -> Result<(), ApiError> {
+enum Resume {
+    Tool(Value),
+    Draw(Value),
+}
+
+fn start_with(app: &Shared, id: &str, pending: Option<Resume>) -> Result<(), ApiError> {
     let token = {
         let mut runs = app.agent.runs.lock().unwrap_or_else(|e| e.into_inner());
         if runs.contains_key(id) {
@@ -287,7 +299,11 @@ fn start_with(app: &Shared, id: &str, pending: Option<Value>) -> Result<(), ApiE
     let (app, id) = (app.clone(), id.to_string());
     crate::diagnostics::spawn(async move {
         let r = match pending {
-            Some(c) => {
+            Some(Resume::Draw(draft)) => match draw_prepared(&app, &id, draft, &token).await {
+                Ok(()) => run(&app, &id, &token).await,
+                Err(e) => Err(e),
+            },
+            Some(Resume::Tool(c)) => {
                 let tool = tx(&c["tool"]);
                 let args = c["args"].clone();
                 let fp = format!("{tool}|{}", serde_json::to_string(&args).unwrap_or_default());
@@ -314,7 +330,10 @@ fn start_with(app: &Shared, id: &str, pending: Option<Value>) -> Result<(), ApiE
         app.agent.runs.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         app.agent.cloud.touch();
         match r {
-            Ok(()) => emit(&app, &id, "end", "完成"),
+            Ok(()) => {
+                let waiting = load(&app, &id).is_ok_and(|s| s["prompt_review"].is_object());
+                emit(&app, &id, "end", if waiting { "等你確認提示詞" } else { "完成" });
+            }
             Err(_) if token.is_cancelled() => {
                 note(&app, &id, "已停止").await;
                 emit(&app, &id, "end", "已停止")
@@ -375,7 +394,7 @@ pub async fn confirm(State(app): State<Shared>, Body(b): Body) -> ApiResult {
         }
     })
     .await?;
-    start_with(&app, &id, Some(events[k]["call"].clone()))?;
+    start_with(&app, &id, Some(Resume::Tool(events[k]["call"].clone())))?;
     ok(json!({"ok": true}))
 }
 
@@ -395,10 +414,16 @@ async fn run_tool(app: &Shared, id: &str, tool: &str, args: &Value, token: &Canc
     emit(app, id, "render", format!("{zh}…"));
     let (uall, ask) = (ag::user_images(&events), ag::request_text(&events));
     let brain = tx(&st["brain"]);
-    let cx = super::api_agent_tools::Ctx { sid: id, base: &base, count: st["count"].as_i64().unwrap_or(2), brain: &brain, user_images: &uall, ask: &ask };
+    let cx = super::api_agent_tools::Ctx { review: st["review_prompts"] == true, sid: id, base: &base, count: st["count"].as_i64().unwrap_or(2), brain: &brain, user_images: &uall, ask: &ask };
     let t0 = Instant::now();
     match super::api_agent_tools::exec(app, &cx, tool, args, token).await {
         Ok(o) => {
+            if let Some((params, count)) = o.deferred {
+                let round = events.iter().filter(|e| ag::ev_kind(e) == "result").count() + 1;
+                let draft = json!({"key":crate::director::new_id(),"params":params,"round":round,"count":count,
+                    "tool":tool,"args":args,"show":show,"cloud":false});
+                return park_review(app, id, draft, token).await;
+            }
             if let Some(b) = o.base {
                 update(app, id, move |s| s["settings"]["base"] = b).await.map_err(|e| e.1)?;
             }
@@ -632,19 +657,16 @@ fn image_part(app: &Shared, path: &Path, blind: bool) -> Result<Value, String> {
     Ok(part)
 }
 
-/// 使用者附的圖裡最新的幾張（給模型看）：(第幾張, image_url)
+/// 依附圖原本的編號帶入整段對話裡可讀取的圖片。
 async fn user_parts(app: &Shared, all: &[Value], blind: bool) -> Vec<(i64, Value)> {
     let pick: Vec<(i64, String)> = all
         .iter()
-        .rev()
-        .take(ag::SHOW_USER_IMAGES)
         .filter_map(|i| Some((i["n"].as_i64()?, tx(&i["name"]))))
         .collect();
     let input = app.paths.input.clone();
     let a = app.clone();
     blocking(move || {
         pick.into_iter()
-            .rev()
             .filter_map(|(n, name)| match image_part(&a, &input.join(&name), blind) {
                 Ok(part) => Some((n, part)),
                 Err(e) => {
@@ -687,9 +709,25 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
             return Err("已停止".into());
         }
         let s = load(app, id).map_err(|e| e.1)?;
+        if s["prompt_review"].is_object() { return Ok(()); }
         let st = s["settings"].clone();
-    crate::diagnostics::snapshot("assistant_settings", &st);
-        let events = s["events"].as_array().cloned().unwrap_or_default();
+        crate::diagnostics::snapshot("assistant_settings", &st);
+        let mut events = s["events"].as_array().cloned().unwrap_or_default();
+        let review_only=events.last().is_some_and(|e|e["review_only"]==true);
+        if review_only {
+            // 僅調整這次送進模型的歷史。保留原請求及最新結果，讓選圖可驗證且不能再生成。
+            let Some(mut request)=events.pop() else{return Err("沒有評圖要求".into())};
+            if !events.last().is_some_and(|e|e["skipped_review"]==true){return Err("沒有可評的輪次".into())}
+            events.pop();
+            request["mid"]=json!(true);
+            events.push(request);
+        }
+        // 在載入模型和讀取圖片前結束，包含確認卡恢復後的最後一輪。
+        if ag::prompt::done_without_review(&st, &events) {
+            push(app,id,json!({"kind":"act","skipped_review":true,
+                "action":{"action":"finish","best":[],"message":"已完成生圖，這輪沒有額外載入模型看圖。"}})).await?;
+            return Ok(());
+        }
         let words = st["mode"] == "prompt";
         let base = match st["base"].as_object().cloned() {
             Some(base) => base,
@@ -704,23 +742,10 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
         let fixed = fixed_loras(&base, &cat);
         let allow = truthy(st.get("loras"));
         let ask = ag::request_text(&events);
-        // 工作說明每一輪重讀：設定頁改了下一輪就生效。這個家族接了外掛寫法：寫法後面接照這次請求挑的段＋目錄
-        let mut guide = app.pe.agent_text(ag::guide_id(family));
-        if let Some(s) = crate::skills::for_guide(&app.paths.data, &app.paths.settings, ag::family_guide(family)) {
-            guide += "\n\n";
-            guide += &app.pe.embed.agent_block(&s, ag::family_guide(family), &ask).await;
-        }
-        let mut system = ag::system_prompt(&app.pe.agent_text("agent"), &guide, family, &ag::loras_text(&cat, &fixed, allow));
-        // 加速狀態（Anima 才有）：接在程式裡，不寫進使用者可以改的工作說明（pe.rs agent_text），存過舊版說明的人也看得到
-        let mut sb = base.clone();
-        sb.insert("family".into(), json!(family));   // 舊對話的 base 可能沒記家族
-        if !words && super::api_agent_tools::speed_ok(&sb) {
-            if let Some(line) = super::api_agent_tools::speed_line(&sb, &speed_loras(app).await) {
-                system = format!("{system}\n\n{line}");
-            }
-        }
+        let brief = st["instructions"] == "brief";
         // 哪顆腦袋、套哪組指令預設：照 API 頁的對照表（「照頁面」＝助手頁上選的）
         let (sel, preset, hint) = app.brains.resolve("agent", &tx(&st["brain"]))?;
+        let preset = if brief { None } else { preset };
         if let Some(h) = hint.filter(|h| !events.iter().any(|e| ag::ev_kind(e) == "note" && tx(&e["text"]) == *h)) {
             note(app, id, h).await;
         }
@@ -746,7 +771,6 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
             Brain::Cloud => "cloud".to_string(),
             Brain::Api { .. } => "api".to_string(),
         };
-        let system = if blind { format!("{system}\n\n{}", ag::BLIND_NOTE) } else { system };
         if blind {
             let how = if words {
                 if app.tagger.available() {
@@ -772,11 +796,13 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
         let shown: Vec<i64> = ag::latest_result(&events)
             .map(|e| e["ids"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect())
             .unwrap_or_default();
+        let left=if review_only {0}else{left};
         let look = look_images(app, shown, blind).await;
+        if review_only && look.is_empty(){return Err("找不到上一輪圖片，無法評圖".into())}
         let images = ag::request_images(&events);
         let last = ag::last_generate(&events).cloned();
-        let think = ag::think_level(&st["think"]);
-        // 使用者附的圖：模型看得到最新幾張；本機的 Qwen 2.1（多圖參考）／Anima、MOSS（圖生圖一張）還能把圖餵給生圖模型（雲端只畫文字）
+        let think = app.brains.level("agent");
+        // 使用者附的圖：本機的 Qwen 2.1（多圖參考）／Anima、MOSS（圖生圖一張）還能把圖餵給生圖模型（雲端只畫文字）
         let uids: Vec<i64> = uall.iter().filter_map(|i| i["n"].as_i64()).collect();
         // 附了圖卻沒用 refs：只在這個請求的第一輪提醒（它說只是參考，之後就不再囉嗦）
         let req_imgs = if ag::rounds_used(&events) == 0 { ag::request_user_images(&events) } else { vec![] };
@@ -785,7 +811,6 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
             (false, f) if f == ANIMA || f == MOSS || f == families::KREA2 || f == families::SDXL => "one",
             _ => "",
         };
-        let system = if uall.is_empty() { system } else { ag::with_images(&system, refs_mode) };
         // 用 look 看的圖不是它畫的：不要求逐項打勾、可以直接回話
         let looked_only = ag::latest_result(&events).is_some_and(|e| e["tool"] == "look");
         let uparts = user_parts(app, &uall, blind).await;
@@ -809,21 +834,27 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
         if st["mode"] == "prompt" {
             let target = tx(&st["target"]);
             let guide = ag::GUIDES.iter().find(|g| g.0 == target).map(|g| g.0).unwrap_or_else(|| ag::pick_guide(family, uall.len(), &ask));
-            let mut gtext = app.pe.agent_text(ag::guide_text_id(guide).unwrap_or("agent_other"));
-            // 只寫詞不能叫工具：外掛寫法照請求挑段一次給
-            let picked = match crate::skills::for_guide(&app.paths.data, &app.paths.settings, guide) {
-                Some(s) => app.pe.embed.pick_block(&s, &ask, crate::skills::PICK_WRITE).await,
-                None => String::new(),
+            let mut msgs = if brief {
+                let system = ag::guide::prompt(guide, blind && !uall.is_empty());
+                ag::guide_messages(&system, &events, &[], &uparts, None)
+            } else {
+                let mut gtext = app.pe.agent_text(ag::guide_text_id(guide).unwrap_or("agent_other"));
+                // 只寫詞不能叫工具：外掛寫法照請求挑段一次給
+                let picked = match crate::skills::for_guide(&app.paths.data, &app.paths.settings, guide) {
+                    Some(s) => app.pe.embed.pick_block(&s, &ask, crate::skills::PICK_WRITE).await,
+                    None => String::new(),
+                };
+                if !picked.is_empty() {
+                    gtext += "\n\n";
+                    gtext += &picked;
+                }
+                let mut system = ag::prompt_system(&app.pe.agent_text("agent_prompt"), &gtext, guide, family);
+                if blind && !uall.is_empty() {
+                    system.push_str("\n\nNote: This model cannot view images directly; any attached user images have been converted to text tags when available (or omitted if the tagger is unavailable).");
+                }
+                ag::build_prompt_messages(&system, &events, &uparts)
             };
-            if !picked.is_empty() {
-                gtext += "\n\n";
-                gtext += &picked;
-            }
-            let mut system = ag::prompt_system(&app.pe.agent_text("agent_prompt"), &gtext, guide, family);
-            if blind && !uall.is_empty() {
-                system.push_str("\n\nNote: This model cannot view images directly; any attached user images have been converted to text tags when available (or omitted if the tagger is unavailable).");
-            }
-            let mut msgs = ag::build_prompt_messages(&system, &events, &uparts);
+            ag::prompt::instruct(&mut msgs, &st);
             if let Some(a) = msgs.as_array_mut() {
                 a.extend(extra.iter().cloned());
             }
@@ -836,8 +867,8 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
                 .await?;
             app.agent.cloud.touch();
             let secs = t0.elapsed().as_secs_f64();
-            let parsed = ag::parse_prompt_action(&content, family, guide).and_then(|a| {
-                if a.get("action").and_then(Value::as_str) == Some("prompt") {
+            let parsed = ag::parse_prompt_for(&content, family, guide, brief).and_then(|a| {
+                if !brief && a.get("action").and_then(Value::as_str) == Some("prompt") {
                     let prompt = a.get("prompt").map(tx).unwrap_or_default();
                     let missing = crate::pe::missing_visible_text(&prompt, &ask);
                     if !missing.is_empty() {
@@ -847,7 +878,14 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
                 Ok(a)
             });
             match parsed {
-                Ok(action) => {
+                Ok(mut action) => {
+                    if action.get("action").is_some_and(|v| v == "prompt") {
+                        let text = action.get("prompt").map(tx).unwrap_or_default();
+                        let refs: Vec<_> = fixed.iter().collect();
+                        let final_text = ag::prompt::compose(&st, &text, &refs);
+                        if final_text.trim().is_empty() { return Err("正面提示詞不能空白".into()); }
+                        action.insert("prompt".into(), json!(final_text));
+                    }
                     let thought: String = reasoning.chars().take(6000).collect();
                     push(app, id, json!({"kind": "act", "action": action, "secs": secs, "thought": thought})).await?;
                     return Ok(());
@@ -865,7 +903,31 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
                 }
             }
         }
-        let mut msgs = ag::build_messages_with(&system, &events, &look, &uparts, left, count);
+        let mut msgs = if brief {
+            let mut system = ag::guide::tools(&model, family, if uall.is_empty() { "" } else { refs_mode }, blind);
+            ag::guide::loras(&mut system, &cat, &fixed, allow);
+            ag::guide_messages(&system, &events, &look, &uparts, Some((left, count)))
+        } else {
+            // 工作說明每一輪重讀：設定頁改了下一輪就生效。這個家族接了外掛寫法：寫法後面接照這次請求挑的段＋目錄
+            let mut guide = app.pe.agent_text(ag::guide_id(family));
+            if let Some(s) = crate::skills::for_guide(&app.paths.data, &app.paths.settings, ag::family_guide(family)) {
+                guide += "\n\n";
+                guide += &app.pe.embed.agent_block(&s, ag::family_guide(family), &ask).await;
+            }
+            let mut system = ag::system_prompt(&app.pe.agent_text("agent"), &guide, family, &ag::loras_text(&ag::prompt::for_model(&cat, &st), &ag::prompt::for_model(&fixed, &st), allow));
+            // 加速狀態（Anima 才有）：接在程式裡，不寫進使用者可以改的工作說明（pe.rs agent_text），存過舊版說明的人也看得到
+            let mut sb = base.clone();
+            sb.insert("family".into(), json!(family));   // 舊對話的 base 可能沒記家族
+            if super::api_agent_tools::speed_ok(&sb) {
+                if let Some(line) = super::api_agent_tools::speed_line(&sb, &speed_loras(app).await) {
+                    system = format!("{system}\n\n{line}");
+                }
+            }
+            let system = if blind { format!("{system}\n\n{}", ag::BLIND_NOTE) } else { system };
+            let system = if uall.is_empty() { system } else { ag::with_images(&system, refs_mode) };
+            ag::build_messages_with(&system, &events, &look, &uparts, left, count)
+        };
+        ag::prompt::instruct(&mut msgs, &st);
         if let Some(a) = msgs.as_array_mut() {
             a.extend(extra.iter().cloned());
         }
@@ -894,7 +956,7 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
             ask: &ask,
             calls_left: at::MAX_CALLS - ag::calls_used(&events),
         };
-        let action = match ag::parse_action(&content, &check) {
+        let action = match ag::parse_action_for(&content, &check, brief) {
             Ok(a) => {
                 if cfg!(debug_assertions) {
                     eprintln!("生圖助手 {id} 原文：{}", content.chars().take(800).collect::<String>());
@@ -919,7 +981,7 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
             }
         };
         // 改圖、影片、Qwen 用附圖畫：這段對話還沒讀過那份寫法 → 先把寫法給它看，讓它照著重寫（這次的動作不算）
-        if let Some(g) = ag::needed_guide(&action, family, refs_mode).filter(|g| !ag::guide_read(&events, g)) {
+        if let Some(g) = ag::needed_guide(&action, family, refs_mode).filter(|g| !brief && !ag::guide_read(&events, g)) {
             note(app, id, format!("先讀「{}」的寫法，照著重寫", ag::guide_zh(g))).await;
             run_tool(app, id, "guide", &json!({"name": g}), token).await?;
             extra.clear();
@@ -931,9 +993,10 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
         let thought: String = reasoning.chars().take(6000).collect();
         let kind = tx(&action["action"]);
         match kind.as_str() {
+            "generate" | "call" if review_only => return Err("看圖模式不會執行生圖或工具，請重新要求評圖".into()),
             "generate" => {
                 let round = events.iter().filter(|e| ag::ev_kind(e) == "result").count() as i64 + 1;
-                // 觸發詞、成人內容的安全處理（跟導演台同一套），實際送出的提示詞另外記
+                // 實際送去畫的提示詞和模型回覆分開存，供介面比對。
                 let chosen: Vec<LoraInfo> = action["loras"]
                     .as_array()
                     .into_iter()
@@ -941,15 +1004,23 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
                     .filter_map(|l| cat.iter().find(|c| c.name == tx(&l["name"])).cloned())
                     .collect();
                 let refs: Vec<&LoraInfo> = fixed.iter().chain(chosen.iter()).collect();
-                // 清理、體位補正、Anima 收尾做完，最後才補觸發詞（前面的步驟不會再把它弄丟）
-                let (used, added, pose_msg) = ag::finalize_prompt(&app.pe.poses, &events, family, &tx(&action["prompt"]), &refs);
-                push(app, id, json!({"kind": "act", "action": action, "round": round, "secs": secs, "thought": thought, "used_prompt": used})).await?;
-                if !added.is_empty() {
-                    note(app, id, format!("自動補上 LoRA 觸發詞：{}", added.join(", "))).await;
-                }
-                if let Some(m) = pose_msg {
-                    note(app, id, m).await;
-                }
+                let prompt = tx(&action["prompt"]);
+                let auto = ag::prompt::enabled(&st) && !ag::prompt::exact(&st);
+                let (clean, _, pose_msg) = if brief || ag::prompt::exact(&st) {
+                    (prompt.clone(), Vec::<String>::new(), None)
+                } else {
+                    ag::finalize_prompt(&app.pe.poses, &events, family, &prompt, &[])
+                };
+                let merged = ag::prompt::compose(&st, &clean, &refs);
+                let merged_snapshot=merged.clone();
+                let (used, added) = if auto {
+                    let safe=ag::prompt::for_model(&refs.iter().map(|l|(**l).clone()).collect::<Vec<_>>(),&st);
+                    ag::add_triggers(&merged, &safe.iter().collect::<Vec<_>>(), family)
+                } else { (merged, vec![]) };
+                if used.trim().is_empty() { return Err("正面提示詞不能空白，請補上要畫的內容".into()); }
+                let event = json!({"kind":"act", "action":action, "round":round, "secs":secs, "thought":thought,
+                    "model_prompt":prompt, "added":added, "pose_msg":pose_msg,
+                    "fixed_text":st["positive"], "fixed_mode":st["positive_mode"],"merged_prompt":merged_snapshot});
                 let ask = events
                     .iter()
                     .rev()
@@ -996,17 +1067,12 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
                         q.insert("pixels".into(), json!(1024 * 1024));
                     }
                 }
-                emit(app, id, "render", format!("畫第 {round} 輪（{count} 張）…"));
-                let t1 = Instant::now();
-                let (ids, errors) = if brain == "cloud" {
-                    api_cloud::render(app, q, count, token).await?
-                } else {
-                    render_local(app, q, count, token).await?
-                };
-                push(app, id, json!({"kind": "result", "round": round, "ids": ids, "errors": errors, "secs": t1.elapsed().as_secs_f64()})).await?;
-                if ids.is_empty() {
-                    return Err(format!("第 {round} 輪一張圖都沒畫出來：{}", errors.join("；")));
+                let draft = json!({"key":crate::director::new_id(), "params":q, "count":count, "round":round,
+                    "cloud":brain == "cloud", "event":event});
+                if st["review_prompts"] == true {
+                    return park_review(app, id, draft, token).await;
                 }
+                draw_prepared(app, id, draft, token).await?;
             }
             "call" => {
                 let tool = tx(&action["tool"]);
@@ -1054,6 +1120,110 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
             }
         }
     }
+}
+
+/// 草稿是助手已經決定的本輪參數快照。等待時不占用 runs、佇列或 GPU。
+async fn park_review(app: &Shared, id: &str, draft: Value, token: &CancellationToken) -> Step {
+    let _g = app.agent.lock.lock().await;
+    if token.is_cancelled() { return Err("已停止".into()); }
+    let mut s = load(app, id).map_err(|e| e.1)?;
+    if s["prompt_review"].is_object() { return Err("已有提示詞等你確認".into()); }
+    s["prompt_review"] = draft;
+    app.agent.store.save(&mut s).map_err(|e| e.to_string())
+}
+
+fn take_review(session: &mut Value, request: &Value) -> Result<Option<Value>, String> {
+    let waiting = &session["prompt_review"];
+    let key = request["key"].as_str().filter(|v| !v.is_empty()).ok_or("缺少確認編號")?;
+    if waiting["key"] != key { return Err("這一輪已處理或已更新，請重新整理".into()); }
+    let approved = request["ok"].as_bool().ok_or("請明確選擇送出或取消")?;
+    if approved && request["prompt"].as_str().is_none_or(|p| p.trim().is_empty()) {
+        return Err("正面提示詞不能空白".into());
+    }
+    let mut draft = session["prompt_review"].take();
+    if !approved {
+        if let Some(events) = session["events"].as_array_mut() {
+            events.push(json!({"kind":"note","t":now(),"text":"已取消這一輪，沒有送出生成任務。"}));
+        }
+        return Ok(None);
+    }
+    // 僅接受兩個文字欄位。不可透過確認改派雲端、替換模型或增加張數。
+    draft["params"]["prompt"] = request["prompt"].clone();
+    if let Some(negative) = request["negative"].as_str() {
+        draft["params"]["negative"] = json!(negative);
+    }
+    draft["reviewed"] = json!(true);
+    Ok(Some(draft))
+}
+
+pub async fn review(State(app): State<Shared>, Body(b): Body) -> ApiResult {
+    let id = tx(&b["id"]);
+    let _g = app.agent.lock.lock().await;
+    if app.agent.running(&id) { return Err(bad("這一輪正在處理，請稍候")); }
+    let mut s = load(&app, &id)?;
+    let next = take_review(&mut s, &b).map_err(bad)?;
+    app.agent.store.save(&mut s).map_err(internal)?;
+    if let Some(draft) = next {
+        start_with(&app, &id, Some(Resume::Draw(draft)))?;
+        emit(&app, &id, "render", "已確認提示詞，準備送出…");
+    } else {
+        emit(&app, &id, "end", "已取消這一輪");
+    }
+    ok(json!({"ok":true}))
+}
+
+/// 立即出圖和人工確認後共用。最後確認的原文不會再次經過補詞、姿勢或標籤整理。
+async fn draw_prepared(app: &Shared, id: &str, mut draft: Value, token: &CancellationToken) -> Step {
+    if token.is_cancelled() { return Err("已停止".into()); }
+    let Value::Object(q) = draft["params"].take() else { return Err("缺少生圖參數".into()); };
+    let count = draft["count"].as_i64().unwrap_or(1);
+    let round = draft["round"].as_i64().unwrap_or(1);
+    let tool = tx(&draft["tool"]);
+    let prompt = q.get("prompt").map(tx).unwrap_or_default();
+    let negative = q.get("negative").map(tx).unwrap_or_default();
+    if tool.is_empty() {
+        let mut ev = draft["event"].take();
+        ev["used_prompt"] = json!(prompt);
+        ev["used_negative"] = json!(negative);
+        ev["reviewed"] = json!(draft["reviewed"] == true);
+        ev["count"] = json!(count);
+        // 下一輪只延續實際送出的內容，原回覆留在 model_prompt 供比對。
+        ev["action"]["prompt"] = json!(prompt);
+        let added = ev["added"].as_array().into_iter().flatten().map(tx).collect::<Vec<_>>();
+        let pose = ev["pose_msg"].as_str().map(str::to_string);
+        push(app, id, ev).await?;
+        if draft["reviewed"] != true {
+            if !added.is_empty() {
+                note(app, id, format!("自動補上 LoRA 觸發詞：{}", added.join(", "))).await;
+            }
+            if let Some(msg) = pose { note(app, id, msg).await; }
+        }
+    }
+    if token.is_cancelled() { return Err("已停止".into()); }
+    emit(app, id, "render", format!("畫第 {round} 輪（{count} 張）…"));
+    let t1 = Instant::now();
+    let display = (!tool.is_empty() && draft["show"] == true).then(|| q.clone());
+    let (ids, errors) = if draft["cloud"] == true {
+        api_cloud::render(app, q, count, token).await?
+    } else {
+        render_local(app, q, count, token).await?
+    };
+    let secs = t1.elapsed().as_secs_f64();
+    let mut result = json!({"kind":"result","round":round,"ids":ids,"errors":errors,"secs":secs});
+    if !tool.is_empty() {
+        result["tool"] = json!(tool);
+        let args = &draft["args"];
+        let label = at::find(&tool).map(|t| t.zh).unwrap_or(&tool);
+        push(app, id, json!({"kind":"tool","tool":tool,"args":args,"ok":!ids.is_empty(),
+            "used_prompt":prompt,"used_negative":negative,"reviewed":true,
+            "text":format!("{tool} finished: {ids:?}."),"zh":format!("{label}完成 {} 張",ids.len()),"secs":secs})).await?;
+        if let (Some(params), Some(page)) = (display, at::page_of(&tool, args)) {
+            app.hub.send(json!({"type":"agent_ui","id":id,"op":"show","page":page,"tool":tool,"params":params,"ids":ids}));
+        }
+    }
+    push(app, id, result).await?;
+    if ids.is_empty() { return Err(format!("第 {round} 輪一張圖都沒畫出來：{}", errors.join("；"))); }
+    Ok(())
 }
 
 /// 本機：送生成、等全部跑完、回傳圖庫編號和錯誤
@@ -1375,4 +1545,26 @@ async fn learn_run(
         done += 1;
     }
     Ok(done)
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    #[test]
+    fn edited_round_is_exact_and_consumed_once() {
+        let mut s = json!({"events":[],"prompt_review":{"key":"r1","count":1,"cloud":false,"params":{"prompt":"cat","negative":"dark","model":"m"}}});
+        for b in [json!({"key":"old","ok":true,"prompt":"x"}),json!({"key":"r1","ok":true,"prompt":" "}),json!({"key":"r1"})] {
+            assert!(take_review(&mut s,&b).is_err());
+            assert!(s["prompt_review"].is_object());
+        }
+        let b=json!({"key":"r1","ok":true,"prompt":"black dress","negative":"","count":9,"cloud":true,"params":{"model":"x"}});
+        let r=take_review(&mut s,&b).unwrap().unwrap();
+        assert_eq!(r["params"],json!({"prompt":"black dress","negative":"","model":"m"}));
+        assert_eq!(r["count"],1);
+        assert_eq!(r["cloud"],false);
+        assert!(take_review(&mut s,&b).is_err());
+        s["prompt_review"] = json!({"key":"r2"});
+        assert!(take_review(&mut s,&json!({"key":"r2","ok":false})).unwrap().is_none());
+        assert!(s["prompt_review"].is_null());
+    }
 }

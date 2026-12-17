@@ -6,7 +6,15 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{json, Value};
 
 /// SSE 串流：status／reasoning／content／zh_delta／result／error／cancelled 事件
-pub async fn rewrite(State(app): State<Shared>, Body(body): Body) -> Response {
+pub async fn rewrite(State(app): State<Shared>, Body(mut body): Body) -> Response {
+    if !body.is_object() { return sse_error("改寫請求格式有誤"); }
+    let route = app.brains.route("rewrite");
+    let selected = body["effort"].as_str().unwrap_or_else(|| match body["think"].as_bool() {
+        Some(true) => "low", Some(false) => "off", None => &route.effort,
+    });
+    let level = crate::brains::effort_level("rewrite", selected, crate::brains::rewrite_complex(&body));
+    body["effort"] = json!(level);
+    body["zh_effort"] = json!(app.brains.level("translate"));
     // API 頁的總機：對照表「AI 改寫」那列（照頁面＝本機，跟以前一樣）。body.brain 可以直接指定 api／api:<id>／cloud
     let page = Some(crate::director::tx(&body["brain"])).filter(|x| !x.is_empty()).unwrap_or_else(|| "page".into());
     let via = match app.brains.resolve("rewrite", &page) {
@@ -55,6 +63,25 @@ mod sse_tests {
 pub async fn cancel(State(app): State<Shared>, Body(body): Body) -> ApiResult {
     let rid = str_of(body.get("rid").unwrap_or(&Value::Null));
     ok(json!({"ok": app.pe.cancel(&rid)}))
+}
+
+pub async fn compute(State(app): State<Shared>, Body(body): Body) -> ApiResult {
+    let vision = body["vision"] == true;
+    if body["action"] == "target" {
+        let mut target = app.pe.compute_target(vision).map_err(super::bad)?;
+        let settings = crate::settings::load(&app.paths.settings);
+        let key = target["key"].as_str().unwrap_or_default().to_string();
+        target["cfg"] = settings.get("agent_profiles").and_then(|v|v.get(&key)).or_else(||settings.get("agent_compute")).cloned().unwrap_or(Value::Null);
+        target["mode"] = json!(settings.get("pe_mode"));
+        return ok(target);
+    }
+    if body["action"] != "test" { return Err(super::bad("不支援的測試指令")); }
+    let cfg = crate::settings::AgentCompute::parse(&body["cfg"]).ok_or_else(||super::bad("效能參數有誤"))?;
+    let profile = body["key"].as_str().unwrap_or_default().to_owned();
+    let rid = body["rid"].as_str().filter(|r|r.starts_with("compute-") && r.len()<90).ok_or_else(||super::bad("缺少測試編號"))?.to_owned();
+    // 前端中斷請求時仍須等後端收尾、釋放 busy 與模型。
+    let task = tokio::spawn(async move { app.pe.compute_bench(&rid,vision,&profile,cfg).await });
+    ok(task.await.map_err(internal)?.map_err(super::bad)?)
 }
 
 pub async fn status(State(app): State<Shared>) -> ApiResult {

@@ -29,6 +29,7 @@ pub async fn vision(app: &Shared, p: &Profile) -> Result<bool, String> {
     if let Some(v) = p.vision_known() {
         return Ok(v);
     }
+    let _local = crate::localsvc::prepare(&p.url, &app.comfy, http()).await?;
     let v = app.agent.cloud.api_detect(&p.remote()).await?;
     app.brains.profiles.set_vision(&p.id, v)?;
     Ok(v)
@@ -46,7 +47,7 @@ fn profile(app: &Shared, id: &str) -> Result<Profile, super::ApiError> {
 /// GET /api/llm：API 頁要的全部東西（金鑰只說有沒有填）
 pub async fn overview(State(app): State<Shared>) -> ApiResult {
     let b = &app.brains;
-    let features: Vec<Value> = brains::FEATURES.iter().map(|(id, name)| json!({"id": id, "name": name})).collect();
+    let features: Vec<Value> = brains::FEATURES.iter().map(|(id, name)| json!({"id": id, "name": name, "auto_effort": brains::effort_level(id, "auto", false)})).collect();
     let providers: Vec<Value> = brains::PRESETS.iter().map(|(id, name, url)| json!({"id": id, "name": name, "url": url})).collect();
     ok(json!({"profiles": b.profiles.list_view(), "default": b.profiles.default_id(), "presets": b.presets_view(),
               "routes": b.routes_view(), "features": features, "providers": providers}))
@@ -69,6 +70,7 @@ pub async fn profile_test(State(app): State<Shared>, Body(b): Body) -> ApiResult
     if !p.ready() {
         return Err(bad("先填好網址和模型"));
     }
+    let _local = crate::localsvc::prepare(&p.url, &app.comfy, http()).await.map_err(bad)?;
     let v = app.agent.cloud.api_detect(&p.remote()).await.map_err(bad)?;
     app.brains.profiles.set_vision(&p.id, v).map_err(bad)?;
     let mut out = profile(&app, &p.id)?.view();
@@ -82,19 +84,42 @@ pub fn models_url(base: &str) -> String {
     format!("{}/models", c.trim_end_matches("/chat/completions"))
 }
 
-/// POST /api/llm/profile/models {id}：OpenAI 相容的 GET /models
+/// 新表單送目前網址查詢，不另存連線。省略 key 才可沿用同一個模型端點的舊金鑰。
+fn model_list_target(b: &Value, saved: Option<(String, Option<String>)>) -> Result<(String, Option<String>), String> {
+    let url = s(b, "url");
+    if url.is_empty() { return Err("請先填寫服務網址".into()); }
+    let target = models_url(&url);
+    let key = if b.get("key").is_some() {
+        let k = s(b, "key");
+        (!k.is_empty()).then_some(k)
+    } else {
+        saved.filter(|(base, _)| !base.is_empty() && models_url(base) == target).and_then(|(_, key)| key)
+    };
+    Ok((target, key))
+}
+
+/// POST /api/llm/profile/models {id}（舊版）或 {url, key?, id?, source?}（只查詢）。
 pub async fn profile_models(State(app): State<Shared>, Body(b): Body) -> ApiResult {
-    let p = profile(&app, &s(&b, "id"))?;
-    if p.url.is_empty() {
-        return Err(bad("先填網址"));
-    }
+    let id = s(&b, "id");
+    let (url, key) = if b.get("url").is_none() {
+        let p = profile(&app, &id)?;
+        if p.url.is_empty() { return Err(bad("先填網址")); }
+        (models_url(&p.url), p.key)
+    } else {
+        let saved = if b["source"] == "cloud" {
+            Some(app.agent.cloud.model_list_credentials())
+        } else if id.is_empty() {
+            None
+        } else {
+            app.brains.profiles.get(&id).map(|p| (p.url, p.key))
+        };
+        model_list_target(&b, saved).map_err(bad)?
+    };
     if let Some(run) = crate::diagnostics::current() {
-        crate::diagnostics::remember_secret(&run.store, p.key.as_deref());
+        crate::diagnostics::remember_secret(&run.store, key.as_deref());
     }
-    let mut req = http().get(models_url(&p.url));
-    if let Some(k) = &p.key {
-        req = req.bearer_auth(k);
-    }
+    let mut req = http().get(url);
+    if let Some(k) = key { req = req.bearer_auth(k); }
     let resp = req.send().await.map_err(|e| bad(format!("連不到：{}", e.without_url())))?;
     let status = resp.status().as_u16();
     let body: Value = resp.json().await.unwrap_or(Value::Null);
@@ -168,7 +193,7 @@ async fn chat_inner(app: &Shared, feature: &str, page: &str, rid: &str, system: 
         _ => None,
     };
     // 套了指令預設：最後補這個功能的格式提醒（翻譯要編號行、導演台要 JSON）
-    app.pe.general_chat_with(rid, system, user, images, max_tokens, temperature, &sel, cloud.as_ref(), preset.as_ref(), brains::format_note(feature)).await
+    app.pe.general_chat_with(rid, system, user, images, max_tokens, temperature, &sel, cloud.as_ref(), preset.as_ref(), brains::format_note(feature), app.brains.budget(feature)).await
 }
 
 // ---------------------------------------------------------------- 舊的單組設定（助手 API 視窗、MCP 還在用）：讀寫「預設」那組
@@ -200,6 +225,7 @@ pub async fn llm_api_config(State(app): State<Shared>, Body(b): Body) -> ApiResu
 /// POST /api/agent/llm_api/test
 pub async fn llm_api_test(State(app): State<Shared>) -> ApiResult {
     let p = app.brains.profiles.get(DEFAULT_ID).filter(Profile::ready).ok_or_else(|| bad("外接 API 還沒設定：填好網址和模型"))?;
+    let _local = crate::localsvc::prepare(&p.url, &app.comfy, http()).await.map_err(bad)?;
     let v = app.agent.cloud.api_detect(&p.remote()).await.map_err(bad)?;
     app.brains.profiles.set_vision(DEFAULT_ID, v).map_err(bad)?;
     let mut out = legacy_view(&app);
@@ -217,5 +243,33 @@ mod tests {
         assert_eq!(models_url("https://api.deepseek.com"), "https://api.deepseek.com/v1/models");
         assert_eq!(models_url("https://open.bigmodel.cn/api/paas/v4/"), "https://open.bigmodel.cn/api/paas/v4/models");
         assert_eq!(models_url("https://generativelanguage.googleapis.com/v1beta/openai"), "https://generativelanguage.googleapis.com/v1beta/openai/models");
+    }
+}
+
+#[cfg(test)]
+mod model_list_tests {
+    use super::*;
+
+    #[test]
+    fn only_reuse_credentials_for_the_same_model_endpoint() {
+        let saved = || Some(("https://example.invalid/team/v1/".to_owned(), Some("fixture".to_owned())));
+        let target = "https://example.invalid/team/v1/models";
+        let (url, key) = model_list_target(&json!({"url":"https://example.invalid/team/v1"}), saved()).unwrap();
+        assert_eq!(url, target);
+        assert_eq!(key.as_deref(), Some("fixture"));
+        for change in ["https://other.invalid/team/v1", "https://example.invalid/else/v1", "http://example.invalid/team/v1"] {
+            assert!(model_list_target(&json!({"url":change}), saved()).unwrap().1.is_none());
+        }
+    }
+
+    #[test]
+    fn manual_key_clear_and_new_draft_do_not_require_an_existing_profile() {
+        let url = "http://127.0.0.1:21234";
+        let saved = Some((url.to_owned(), Some("old".to_owned())));
+        assert!(model_list_target(&json!({"url":url,"key":""}), saved).unwrap().1.is_none());
+        let (endpoint, key) = model_list_target(&json!({"url":url,"key":"test"}), None).unwrap();
+        assert_eq!(endpoint, "http://127.0.0.1:21234/v1/models");
+        assert_eq!(key.as_deref(), Some("test"));
+        assert!(model_list_target(&json!({"url":""}), None).is_err());
     }
 }

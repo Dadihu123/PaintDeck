@@ -35,6 +35,7 @@ function harness({ items = [], apiError = null } = {}) {
   const source = fs.readFileSync(path.join(__dirname, '../ui/js/hub.js'), 'utf8')
     .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
   const context = vm.createContext({
+    previewVideo: (url, attrs={}, controls=false)=>el('video',{...attrs,src:url,controls}),
     $, $$: () => [], el, api, toast() {}, fmtN: String, fmtBytes: (n) => `${n}B`, openModal() {}, makeDrop() {}, pickFile() {}, uploadFile() {},
     tipFor: (n) => n, peekFor: (n) => n,
     // util.js 的站上連結（commit 8834660 加的）：測試樁要跟著，不然 link() 會 ReferenceError
@@ -44,6 +45,29 @@ function harness({ items = [], apiError = null } = {}) {
   vm.runInContext(source + '\nglobalThis.subject = { card, search, cur: () => cur };', context, { filename: 'hub.js' });
   return { ...context.subject, $ };
 }
+
+test('同一模型切換版本替換預覽，失敗改試下一張，放大仍用模型標題', () => {
+  const h=harness();
+  const it=civitaiLora('動態樣張',[{name:'model.safetensors'}]);
+  const one=it.versions[0];
+  one.images=[{url:'https://example.org/media',type:'video'}];
+  it.versions.push({...one,id:22,name:'v2',images:[{url:'https://example.org/gone.jpg'},{url:'https://example.org/good.gif'}]});
+  const [ph,body]=h.card(it).children;
+  assert.equal(ph.children[0].tag,'video');
+  ph.onclick();
+  assert.equal(h.$('#hubViewTitle').textContent,it.name);
+  assert.ok(h.$('#hubViewImgs').children[0].attrs.controls);
+  const old=ph.children[0];
+  const sel=body.children.find(c=>c.attrs?.title==='選擇版本');
+  sel.attrs.onchange({target:{value:'22'}});
+  Object.defineProperty(ph,'firstElementChild',{get(){return ph.children[0]}});
+  old.onerror();
+  assert.match(ph.children[0].attrs.src,/gone.jpg/);
+  ph.children[0].onerror();
+  assert.match(ph.children[0].attrs.src,/good.gif/);
+  ph.children[0].onerror();
+  assert.equal(ph.children[0],'沒有預覽圖');
+});
 
 const texts = (n) => (n.text != null ? [n.text] : [n.textContent || '', ...(n.children || []).flatMap(texts)]);
 

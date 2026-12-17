@@ -118,10 +118,10 @@ export function init() {
     if ($("#setPeMode").value === "partial" && !(layers >= 1 && layers <= 40)) return toast("層數請填 1～40", "err");
     try {
       await api("/api/settings", { json: { pe_mode: $("#setPeMode").value, pe_general: $("#setPeGeneral").value, pe_partial_layers: layers || 16, pe_idle: idle, pe_temperature: temp,
-        pe_close_after: $("#setPeClose").checked, pe_zh: $("#setPeZh").checked, pe_think: $("#setPeThink").checked } });
+        pe_close_after: $("#setPeClose").checked, pe_zh: $("#setPeZh").checked } });
       await app.refreshState();
-      // 「預設開啟中文對照／深度思考」改了：AI 改寫面板的兩個勾選框跟著換（面板自己會記住）
-      for (const [id, on] of [["peZhOn", $("#setPeZh").checked], ["peThinkOn", $("#setPeThink").checked]]) {
+      // 「預設開啟中文對照」改了：AI 改寫面板的勾選框跟著換（面板自己會記住）
+      for (const [id, on] of [["peZhOn", $("#setPeZh").checked]]) {
         const box = $("#" + id);
         if (box && box.checked !== on) { box.checked = on; box.dispatchEvent(new Event("change", { bubbles: true })); }
       }
@@ -134,7 +134,12 @@ export function init() {
 
   // 自訂 AI 改寫的系統提示詞（存到 data\pe_prompts，空白或跟預設一樣＝還原預設）
   $("#setPrSel").onchange = showPrompt;
-  $("#setPrText").oninput = countPrompt;
+  $("#setPrText").oninput = () => {
+    const id = $("#setPrSel").value, text = $("#setPrText").value;
+    if (text === PROMPTS.find(x=>x.id===id)?.text) promptDrafts.delete(id);
+    else if (id) promptDrafts.set(id,text);
+    countPrompt();
+  };
   $("#setPrSave").onclick = () => savePrompt($("#setPrText").value);
   $("#setPrReset").onclick = () => { if (confirm("還原成預設的系統提示詞？自訂的內容會刪掉。")) savePrompt(""); };
   loadPrompts();
@@ -262,9 +267,16 @@ async function importVideo() {
 // ---------------------------------------------------------------- 恢復原廠
 let resetInfo = null;
 
-let PROMPTS = [];
+let PROMPTS = [], promptSeq = 0;
+const promptDrafts = new Map();
+const savingPrompts = new Set();
 async function loadPrompts(keep) {
-  try { PROMPTS = (await api("/api/pe/prompts")).prompts || []; } catch (e) { $("#setPrDesc").textContent = "讀不到：" + e.message; return; }
+  const seq = ++promptSeq;
+  try {
+    const data = await api("/api/pe/prompts");
+    if (seq !== promptSeq) return;
+    PROMPTS = data.prompts || [];
+  } catch (e) { if (seq !== promptSeq) return; $("#setPrDesc").textContent = "讀不到：" + e.message; return; }
   const sel = $("#setPrSel"), want = keep || sel.value;
   sel.innerHTML = "";
   for (const p of PROMPTS) sel.append(el("option", { value: p.id }, (p.custom ? "✎ " : "") + p.name));
@@ -280,10 +292,11 @@ function showPrompt() {
   const p = PROMPTS.find((x) => x.id === $("#setPrSel").value);
   if (!p) return;
   $("#setPrDesc").textContent = p.desc;
-  $("#setPrText").value = p.text;
+  $("#setPrText").value = promptDrafts.get(p.id) ?? p.text;
+  $("#setPrSave").disabled = savingPrompts.has(p.id);
   $("#setPrState").textContent = p.custom ? "已自訂" : "預設";
   $("#setPrState").classList.toggle("ok", p.custom);
-  $("#setPrReset").disabled = !p.custom;
+  $("#setPrReset").disabled = !p.custom || savingPrompts.has(p.id);
   countPrompt();
 }
 function countPrompt() {
@@ -294,11 +307,23 @@ function countPrompt() {
 }
 async function savePrompt(text) {
   const id = $("#setPrSel").value;
+  if (!id || savingPrompts.has(id)) return;
+  const before = $("#setPrText").value;
+  savingPrompts.add(id);
+  $("#setPrSave").disabled = $("#setPrReset").disabled = true;
   try {
     const r = await api("/api/pe/prompts", { json: { id, text } });
     toast(r.custom ? "已儲存，下次改寫就用新的（快取會分開，不會拿到舊結果）" : "已還原預設", "ok");
-    await loadPrompts(id);
+    if (promptDrafts.get(id) === before) promptDrafts.delete(id);
+    await loadPrompts();
   } catch (e) { toast(e.message, "err"); }
+  finally {
+    savingPrompts.delete(id);
+    if ($("#setPrSel").value === id) {
+      $("#setPrSave").disabled = false;
+      $("#setPrReset").disabled = !PROMPTS.find(x=>x.id===id)?.custom;
+    }
+  }
 }
 
 async function loadReset() {
@@ -392,6 +417,7 @@ export function onState(st) {
   const s = st.settings || {};
   $("#setKeyState").textContent = s.has_civitai_key ? "目前狀態：已設定 API key（要更換就貼上新的再按儲存，留空儲存＝清除）" : "目前狀態：未設定";
   $("#setBlur").checked = !!s.blur_nsfw;
+  $("#setUpdates")?.dispatchEvent(new Event("paintdeck-settings"));
   if ($("#setMcpTrustLocal")) $("#setMcpTrustLocal").checked = !!s.mcp_trust_local;
   if ($("#setAgentAutoAllow")) $("#setAgentAutoAllow").checked = Array.isArray(s.agent_auto_allow) && s.agent_auto_allow.includes("local_ops");
   if (document.activeElement !== $("#setNeg")) $("#setNeg").value = s.negative || "";
@@ -403,7 +429,6 @@ export function onState(st) {
     $("#setPeTemp").value = s.pe_temperature ?? 1;
     $("#setPeClose").checked = !!s.pe_close_after;
     $("#setPeZh").checked = !!s.pe_zh;
-    $("#setPeThink").checked = !!s.pe_think;
     $("#setPeLayersRow").hidden = $("#setPeMode").value !== "partial";
   }
   onPe(st.pe);

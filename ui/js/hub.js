@@ -6,6 +6,7 @@
 import { $, $$, el, api, toast, fmtN, fmtBytes, store, openModal, makeDrop, pickFile, uploadFile, tipFor, peekFor, siteAnchor } from "./util.js";
 import { app } from "./state.js";
 import * as models from "./models.js";
+import { previewVideo } from "./loras.js";
 
 const KIND_NAME = { lora: "LoRA", model: "主模型", vae: "VAE", workflow: "工作流" };
 const SRC_SHORT = { civitai: "C 站", modelscope: "魔塔", runninghub: "RunningHub" };
@@ -109,7 +110,7 @@ async function paintTags() {
   if (!on) return;
   if (!TAGS) {
     try { TAGS = (await api("/api/hub/tags?source=modelscope")).tags || []; } catch { TAGS = []; }
-    if (cur.source !== "modelscope") return;
+    if (cur.source !== "modelscope" || cur.kind === "workflow") return;
   }
   const chip = (t, label) => el("button", { class: "chip" + (tag === t ? " on" : ""), type: "button", "aria-pressed": String(tag === t),
     onclick: () => { tag = t && tag !== t ? t : ""; paintTags(); search(false); } }, label);
@@ -175,7 +176,7 @@ async function search(append) {
     $("#hubMore").hidden = next == null;
   } catch (e) {
     if (my !== seq) return;
-    if (loading.parentNode) loading.textContent = e.message;
+    if (loading.parentNode) loading.replaceChildren(el("span", {}, e.message), " ", el("button", {type:"button", class:"akey sm", onclick:()=>{ loading.remove(); search(append); }}, "重試"));
     else $("#hubGrid").append(el("div", { class: "muted pad" }, e.message));
   }
 }
@@ -201,9 +202,45 @@ function badges(it) {
   return el("div", { class: "hub-badges" }, ...out);
 }
 
+const isClip = i => i.type==="video" || /\.(mp4|webm)(?:[?#]|$)/i.test(i.url);
+function samples(it) {
+  const images = (it.images || []).filter(i=>i?.url);
+  if (it.cover && !images.some(i=>i.url===it.cover)) images.unshift({url:it.cover,nsfw:it.cover_nsfw || 1});
+  return images;
+}
+
+// 卡片按封面優先，放大時仍照作者順序。壞掉的縮圖換下一張，不連帶影響模型下載。
+function paintCover(c) {
+  const v = c.ver;
+  const it = v?.images ? {...c.it, images:v.images, cover:v.cover, cover_nsfw:v.cover_nsfw,
+    base:v.base || c.it.base, triggers:v.triggers || c.it.triggers} : c.it;
+  const box = c.cover;
+  const all = samples(it);
+  const ordered = all.slice().sort((a,b) => Number(b.url===it.cover)-Number(a.url===it.cover));
+  function show(index) {
+    const item = ordered[index];
+    box.className = item ? "ph zoom" : "ph none";
+    box.role = item ? "button" : null;
+    box.ariaLabel = item ? "看樣張大圖" : null;
+    box.tabIndex = item ? 0 : -1;
+    c.peek = item && !isClip(item) ? item.url : "";
+    box.onclick = item ? () => view(it) : null;
+    box.onkeydown = item ? (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); view(it); }
+    } : null;
+    if (!item) { box.replaceChildren("沒有預覽圖"); return; }
+    box.classList.toggle("blur", !!app.state?.settings?.blur_nsfw && (item.nsfw || 1) > 1);
+    box.classList.toggle("has-clip", isClip(item));
+    const preview = isClip(item) ? previewVideo(item.url)
+      : el("img",{class:"ph-img",loading:"lazy",alt:"",src:item.url});
+    preview.onerror = () => { if (box.firstElementChild===preview) show(index+1); };
+    box.replaceChildren(preview);
+  }
+  show(0);
+}
+
 function card(it) {
-  const blur = app.state?.settings?.blur_nsfw && it.cover && (it.cover_nsfw || 1) > 1;
-  const c = { it, ft: el("div", { class: "ft" }), trig: el("div", { class: "trig clamp-desc" }), sel: null };
+  const c = { it, cover:el("div"), ft: el("div", { class: "ft" }), trig: el("div", { class: "trig clamp-desc" }), sel: null };
   const stat = [it.author, it.downloads ? (it.source === "runninghub" ? `跑過 ${fmtN(it.downloads)} 次` : `下載 ${fmtN(it.downloads)}`) : "", it.gens ? `生圖 ${fmtN(it.gens)}` : "",
     it.likes ? `👍 ${fmtN(it.likes)}` : "", it.size ? fmtBytes(it.size) : ""].filter(Boolean).join("・");
   // 標題、說明都套行數上限（CLAMP），滑過看完整內容：卡片是 overflow:hidden，原生 title 會被裁掉
@@ -218,25 +255,34 @@ function card(it) {
   if (it.description) body.append(tipFor(el("div", { class: "st hub-desc clamp-desc pre" }, it.description), () => it.description));
   tipFor(c.trig, () => c.trig.textContent);
   body.append(c.trig, c.ft);
-  const phBox = el("div", { class: "ph" + (blur ? " blur" : "") + (it.cover ? " zoom" : " none"), style: it.cover ? `background-image:url('${String(it.cover).replace(/'/g, "%27")}')` : "",
-    // 有封面：點一下開樣張大圖、滑過先看大圖（原生 title 會和浮層打架，改用 aria-label）；沒封面就沒有入口
-    role: it.cover ? "button" : null, tabindex: it.cover ? "0" : null, "aria-label": it.cover ? "看樣張大圖" : null,
-    onclick: it.cover ? () => view(it) : null,
-    onkeydown: it.cover ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); view(it); } } : null }, it.cover ? "" : "沒有預覽圖");
-  // 滑過封面直接看大圖（不用點開視窗）
-  if (it.cover) peekFor(phBox, () => it.cover, { blur: () => !!blur });
-  return el("div", { class: "card" }, phBox, body);
+  paintCover(c);
+  peekFor(c.cover, () => c.peek, { blur: () => c.cover.classList.contains("blur") });
+  return el("div", { class:"card" }, c.cover, body);
 }
 
 /** 點封面：樣張大圖（C 站、魔塔最多 6 張）、觸發詞、說明，跟在網站上點進模型頁差不多 */
 function view(it) {
-  const imgs = it.images?.length ? it.images : [{ url: it.cover, nsfw: it.cover_nsfw || 1 }];
+  const imgs = samples(it);
   const blur = app.state?.settings?.blur_nsfw;
   const big = (u) => String(u).replace("/width=450/", "/width=1024/").replace("resize,w_500", "resize,w_1200");
   $("#hubViewTitle").textContent = it.name || it.id;
   $("#hubViewMeta").textContent = [SRC_SHORT[it.source], it.author, it.base, it.gens ? `生圖 ${fmtN(it.gens)}` : "", it.downloads ? `下載 ${fmtN(it.downloads)}` : ""].filter(Boolean).join("・");
-  $("#hubViewImgs").replaceChildren(...imgs.map((i) => el("img", { src: big(i.url), loading: "lazy", alt: "", class: blur && (i.nsfw || 1) > 1 ? "blur" : "",
-    title: blur && (i.nsfw || 1) > 1 ? "點一下取消模糊" : null, onclick: (e) => e.currentTarget.classList.remove("blur") })));
+  $("#hubViewImgs").replaceChildren(...imgs.map(i=>{
+    const hidden = blur && (i.nsfw || 1)>1;
+    const attrs = {class:hidden ? "blur" : "", title:hidden ? "點一下取消模糊" : null,
+      onclick:e=>e.currentTarget.classList.remove("blur")};
+    if (isClip(i)) {
+      const video = previewVideo(i.url,attrs,true);
+      video.onerror = () => video.replaceWith(el("div",{class:"muted sm"},"無法播放這段預覽"));
+      return video;
+    }
+    const img = el("img", {src:big(i.url), loading:"lazy", alt:"", ...attrs});
+    img.onerror = () => {
+      if (img.getAttribute("src")!==i.url) img.src=i.url;
+      else img.replaceWith(el("div",{class:"muted sm"},"這張樣圖無法載入"));
+    };
+    return img;
+  }));
   const tw = it.triggers?.length ? "觸發詞：" + it.triggers.join(", ") : "";
   $("#hubViewText").replaceChildren(...[tw, it.description].filter(Boolean).map((t) => el("p", {}, t)), link(it));
   openModal("#hubView");
@@ -298,7 +344,7 @@ function civitaiPart(c, body) {
   };
   c.paint = paint;
   if (vs.length > 1) {
-    body.append(el("select", { class: "sm", title: "選擇版本", onchange: (e) => { c.ver = vs.find((v) => String(v.id) === e.target.value); chooseFile(); paint(); } },
+    body.append(el("select", { class: "sm", title: "選擇版本", onchange: (e) => { c.ver = vs.find((v) => String(v.id) === e.target.value); chooseFile(); paint(); paintCover(c); } },
       ...vs.map((v) => el("option", { value: v.id, selected: v === c.ver }, `${v.name}${v.published ? "（" + v.published + "）" : ""}${v.base ? "・" + v.base : ""}${v.paid ? "・" + paidLabel(v.paid) : ""}${v.installed ? " ✓" : ""}`))));
   }
   chooseFile();
@@ -365,6 +411,7 @@ async function download(c, ver, f) {
   // 下載前記住目前有哪些 LoRA：下載好之後用差集認出「剛進來的那個」（伺服器會自己決定落地檔名，前端猜不得）
   if (it.kind === "lora") c.beforeLoras = new Set((app.state?.models?.loras || []).map((x) => x.name));
   const body = { source: it.source, id: it.id, kind: it.kind, family: fam || "", base: ver?.base || it.base || "", version: ver?.id ?? null, title: it.name,
+    images: it.source==="modelscope" && it.kind==="lora" ? it.images : undefined,
     triggers: ver?.triggers || it.triggers || [], file: { name: f.name, path: f.path, size: f.size, sha256: f.sha256, url: f.url } };
   try {
     const r = await api("/api/hub/download", { json: body });
@@ -479,11 +526,14 @@ async function retryDl(source, id) {
 }
 
 /** 兩份清單合起來畫；有下載中的就每秒更新 */
+let dlSeq = 0;
 export async function refreshDl() {
+  const mine = ++dlSeq;
   clearTimeout(dlListTimer);
   let civ = [], mod = [];
   try { [civ, mod] = await Promise.all([api("/api/downloads"), api("/api/models/downloads").then((r) => r.downloads || [])]); }
-  catch { dlListTimer = setTimeout(refreshDl, 3000); return; }
+  catch { if (mine === dlSeq) dlListTimer = setTimeout(refreshDl, 3000); return; }
+  if (mine !== dlSeq) return;
   const rows = [
     ...civ.map((d) => ({ source: "civitai", id: String(d.key), name: d.name || d.file || `版本 ${d.key}`, file: d.file, status: d.status, done: d.done, total: d.total, error: d.error, started: d.started || 0 })),
     ...mod.map((d) => ({ source: "models", id: d.id, route:d.source, hosts:d.sources, pending:d.switch_to, rate:d.rate, routeNote:d.source_note, name: d.name || d.url, file: null, status: d.status, done: d.done, total: d.total, error: d.error, started: d.started || 0 })),

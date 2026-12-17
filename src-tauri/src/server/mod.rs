@@ -42,6 +42,7 @@ mod api_voice;
 mod api_wf;
 mod api_models;
 mod api_update;
+mod api_checkup;
 mod api_cache;
 mod api_diagnostics;
 mod api_tela;
@@ -204,6 +205,7 @@ pub async fn file_response(path: PathBuf, cache: Option<&'static str>) -> ApiRes
         Some("png") => "image/png",
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
         Some("json") => "application/json",
         Some("mp4") => "video/mp4",
         Some("webm") => "video/webm",
@@ -506,6 +508,8 @@ pub fn router(app: Shared) -> Router {
         .route("/api/models/scan", get(api_models::scan_status).post(api_models::scan_start))
         .route("/api/models/scan/cancel", post(api_models::scan_cancel))
         .route("/api/models/scan/apply", post(api_models::scan_apply))
+        .route("/api/models/center", get(api_models::center::catalog).post(api_models::center::act))
+        .route("/api/models/center/preview", get(api_models::center::preview))
         .route("/api/models/inventory", get(api_models::inventory))
         .route("/api/models/defaults", post(api_models::defaults_set))
         .route("/api/models/local-preview", get(api_models::local_preview))
@@ -554,6 +558,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/cancel", post(api_gen::cancel))
         // 系統、維護
         .route("/api/system", get(api_gen::system))
+        .route("/api/system/checkup", get(api_checkup::check))
         .route("/api/free", post(api_gen::free_vram))
         .route(
             "/api/reset",
@@ -699,6 +704,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/pe/rewrite", post(api_pe::rewrite))
         .route("/api/pe/cancel", post(api_pe::cancel))
         .route("/api/pe/translate", post(api_pe::translate))
+        .route("/api/pe/compute", post(api_pe::compute))
         .route("/api/pe/status", get(api_pe::status))
         .route("/api/pe/stop", post(api_pe::stop))
         .route("/api/pe/mmproj", post(api_pe::mmproj))
@@ -765,6 +771,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/agent/say", post(api_agent::say))
         .route("/api/agent/stop", post(api_agent::stop))
         .route("/api/agent/confirm", post(api_agent::confirm))
+        .route("/api/agent/review", post(api_agent::review))
         .route("/api/agent/fill", post(api_agent::fill))
         .route("/api/agent/loras", get(api_agent::loras))
         .route("/api/agent/loras/learn", post(api_agent::learn))

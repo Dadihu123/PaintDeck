@@ -339,6 +339,18 @@ pub async fn search(State(app): State<Shared>, Query(m): Query<HashMap<String, S
     ok(out)
 }
 
+/// 補舊版下載的封面時只認同一個作者和模型。搜尋沒有精確命中就不拿相似模型的圖。
+pub(super) async fn ms_cover_sources(id: &str) -> Vec<crate::lora_cover::Source> {
+    use crate::lora_cover::media;
+    if !mh::ms_id_ok(id) { return vec![]; }
+    let name = id.split_once('/').unwrap().1;
+    let body = mh::ms_body("lora", "", name, 1, 24, "", "");
+    let Ok(v) = ms_search(None, &body).await else { return vec![] };
+    let Ok((items, _)) = mh::ms_items(&v, "lora", "") else { return vec![] };
+    items.iter().find(|item| item["id"]==id)
+        .map(|it| media::ms_sources(&media::ms_urls(id, &it["images"]))).unwrap_or_default()
+}
+
 /// 魔塔的搜尋偶爾整個卡住不回（2026-10-30 實測：同一個請求一次 3 秒、一次 3 分鐘還沒回完）：每次最多等 15 秒，逾時或連不上重試，最多 3 次
 async fn ms_search(cookie: Option<&str>, body: &Value) -> Result<Value, String> {
     let url = format!("{}/dolphin/models", mh::MS_API);
@@ -484,29 +496,7 @@ pub async fn download(State(app): State<Shared>, Body(b): Body) -> ApiResult {
                 return Err(bad("C 站的下載網址不對"));
             }
             let key = crate::settings::civitai_key(&crate::settings::load(&app.paths.settings));
-            // 下載完成 → 記索引（檔名之後被改、被移到子資料夾都還認得這個版本）
-            let (db, src, mid, vid, fname) = (
-                app.db.clone(),
-                "civitai".to_string(),
-                (model_id).to_string(),
-                b["version"].as_i64().map(|i| i.to_string()).unwrap_or_default(),
-                name.clone(),
-            );
-            let app2 = app.clone();
-            let (mid2, vid2) = (model_id, b["version"].as_i64());
-            let done: super::api_models::OnPlaced = Box::new(move |res: &Value| {
-                let path = res["path"].as_str().unwrap_or("");
-                let _ = db.hub_file_set(&src, &mid, &vid, &fname, path);
-                // 抓完自動補「來源連結＋伴生圖」（2026-12-09）：不然每顆都要自己去模型頁點綁定
-                if !path.is_empty() {
-                    let (a, p) = (app2.clone(), PathBuf::from(path));
-                    tokio::spawn(async move {
-                        if let Ok(v) = super::api_models::fetch_civitai_version(&a, mid2, vid2).await {
-                            super::api_models::enrich_from_version(a.clone(), p, v, None).await;
-                        }
-                    });
-                }
-            });
+            let done = super::api_models::OnPlaced::Civitai { model_id, version };
             let k = super::api_models::Known { url, name, size, sha256: sha, kind: class, sub: None, bearer: Some(key).filter(|k| !k.is_empty()), cookie: None };
             ok(json!({"ok": true, "via": "models", "id": super::api_models::download_known(&app, k, Some(done))}))
         }
@@ -521,10 +511,7 @@ pub async fn download(State(app): State<Shared>, Body(b): Body) -> ApiResult {
             let cookie = ms_cookie_soft(&app).await;
             let url = mh::ms_download_url(&id, &path);
             // LoRA：歸位後存 LoRA 資訊（觸發詞、底模、來源網址），LoRA 庫、家族判斷才看得到
-            let done: Option<super::api_models::OnPlaced> = (kind == "lora").then(|| {
-                let (db, sub, file) = (app.db.clone(), sub.clone().unwrap_or_default(), name.clone());
-                let (ms_src, ms_id, ms_path) = ("modelscope".to_string(), id.clone(), path.clone());
-                let meta_name = if sub.is_empty() { file.clone() } else { format!("{sub}\\{file}") };
+            let lora = (kind == "lora").then(|| {
                 let mut info = Map::new();
                 info.insert("title".into(), json!(tx(&b["title"]).chars().take(200).collect::<String>()));
                 info.insert("modelId".into(), json!(id));
@@ -533,16 +520,12 @@ pub async fn download(State(app): State<Shared>, Body(b): Body) -> ApiResult {
                 info.insert("base_model".into(), json!(mh::meta_base(fam.as_deref()).unwrap_or(base.as_str())));
                 let triggers: Vec<Value> = b["triggers"].as_array().into_iter().flatten().filter_map(Value::as_str).take(20).map(|s| json!(s.chars().take(200).collect::<String>())).collect();
                 info.insert("triggers".into(), json!(triggers));
-                Box::new(move |res: &Value| {
-                    let _ = db.hub_file_set(&ms_src, &ms_id, &ms_path, &file, res["path"].as_str().unwrap_or(""));
-                    let mut meta = db.lora_meta().ok().and_then(|m| m.get(&meta_name).and_then(Value::as_object).cloned()).unwrap_or_default();
-                    meta.extend(info);
-                    meta.entry("strength").or_insert(json!(0.8));
-                    let _ = db.set_lora_meta(&meta_name, &Value::Object(meta));
-                }) as super::api_models::OnPlaced
+                info.insert("cover_urls".into(), json!(crate::lora_cover::media::ms_urls(&id, &b["images"])));
+                info
             });
+            let done = super::api_models::OnPlaced::ModelScope { id, path, lora };
             let k = super::api_models::Known { url, name, size: f["size"].as_u64(), sha256: sha, kind: class, sub, bearer: None, cookie };
-            ok(json!({"ok": true, "via": "models", "id": super::api_models::download_known(&app, k, done)}))
+            ok(json!({"ok": true, "via": "models", "id": super::api_models::download_known(&app, k, Some(done))}))
         }
         _ => Err(bad("這個來源沒有模型檔可以下載")),
     }

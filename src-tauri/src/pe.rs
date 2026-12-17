@@ -9,7 +9,7 @@
 use crate::comfy::Comfy;
 use crate::hub::Hub;
 use crate::py::{self, dumps, now, squash, str_of, strip, truthy};
-use crate::settings;
+use crate::settings::{self, AgentCompute};
 use base64::Engine;
 use bytes::Bytes;
 use futures_util::StreamExt;
@@ -195,14 +195,10 @@ pub fn payload(
     })
 }
 
-/// 助手不准用的軟詞（模型拿來代替性行為的委婉字，2026-10-26／28 擂台一直出現）。llama-server 的 logit_bias 字串版
-/// 會用模型自己的分詞器換成 token：只放 Qwen 分詞器裡是單一 token 的寫法（前面帶空白）。
-/// 會拆成好幾段的（" Intimate"＝" Int"＋"imate"、" tasteful"）不放，不然會連帶擋掉別的字；剩下的交給 poses 的 SOFT_TAGS 事後拿掉
-pub const SOFT_WORDS: [&str; 4] = [" intimate", " sensual", " suggestive", " implied"];
-
-pub fn ban_soft_words(mut body: Value) -> Value {
-    body["logit_bias"] = json!(SOFT_WORDS.iter().map(|w| json!([w, false])).collect::<Vec<_>>());
-    body
+/// 生圖、漫畫試畫及導演共用。保留模型的取樣參數，不對特定字詞加權。
+fn agent_payload(model: &str, messages: &Value, temperature: f64, seed: i64, max_tokens: i64, think: Option<i64>) -> Value {
+    let body = payload(messages, temperature, seed, think.is_some(), Some(max_tokens), true);
+    tune_for(model, with_think_budget(body, think))
 }
 
 /// AI 改寫開「思考」時的思考預算。沒給的話，官方 max_tokens 16256 幾乎等於整個 -c 16384，模型可以一路想到上下文用完
@@ -584,6 +580,9 @@ fn take_rewrite_flag(body: &mut Value) -> bool {
 fn api_400_fallback(body: &mut Value, added_safety: &mut bool) -> bool {
     let Some(obj) = body.as_object_mut() else { return false };
     if obj.remove("thinking").is_some() { return true; }
+    if obj.remove("thinking_budget_tokens").is_some() { return true; }
+    if obj.remove("chat_template_kwargs").is_some() { return true; }
+    if obj.remove("reasoning_effort").is_some() { return true; }
     if !std::mem::take(added_safety) { return false; }
     let Some(extra) = obj.get_mut("extra_body").and_then(Value::as_object_mut) else { return false };
     let Some(google) = extra.get_mut("google").and_then(Value::as_object_mut) else { return false };
@@ -593,15 +592,18 @@ fn api_400_fallback(body: &mut Value, added_safety: &mut bool) -> bool {
     true
 }
 
-/// 伺服器回 4xx 說超過上下文（vLLM、llama.cpp、OpenAI 相容站自己架的 Qwen 常見）：把請求收小一點，回 true＝改了、可以重送。
-/// 先降 max_tokens（外接 API 至少給 8192，小上下文的伺服器第二輪就會「訊息＋8192」超過上限）；
-/// 降不了再把舊的圖換成一行字、最後從最舊的對話開始丟（第一則 system 和最後一則都留著）。
-fn fit_context(body: &mut Value, err: &str) -> bool {
+/// 容量不足只調整回答預算。使用者要求、工具結果和附圖逐字保留。
+fn context_overflow(err: &str) -> bool {
     let e = err.to_lowercase();
-    let overflow = e.contains("context") || e.contains("too many tokens") || e.contains("max_tokens") || e.contains("max_completion_tokens");
-    if !err.starts_with("llama-server 回應 4") || !overflow {
+    err.starts_with("llama-server 回應 4") && (e.contains("context") || e.contains("too many tokens")
+        || e.contains("max_tokens") || e.contains("max_completion_tokens"))
+}
+
+fn fit_context(body: &mut Value, err: &str) -> bool {
+    if !context_overflow(err) {
         return false;
     }
+    let e = err.to_lowercase();
     static CTX_N: LazyLock<Regex> = LazyLock::new(|| re(r"(?:maximum context length is|context length of|n_ctx\D{0,4})\s*(\d+)"));
     static IN_N: LazyLock<Regex> = LazyLock::new(|| re(r"(\d+) in the messages|has (\d+) input tokens|(\d+) input tokens|n_prompt_tokens\D{0,4}(\d+)"));
     let num = |r: &Regex| r.captures(&e).and_then(|c| c.iter().skip(1).flatten().next()).and_then(|m| m.as_str().parse::<i64>().ok());
@@ -617,32 +619,7 @@ fn fit_context(body: &mut Value, err: &str) -> bool {
             return true;
         }
     }
-    let Some(msgs) = body["messages"].as_array_mut() else { return false };
-    let last_img = msgs.iter().rposition(|m| m["content"].as_array().is_some_and(|a| a.iter().any(|p| p["type"] == "image_url")));
-    let mut dropped_img = false;
-    for (i, m) in msgs.iter_mut().enumerate() {
-        if Some(i) == last_img {
-            continue;
-        }
-        for p in m["content"].as_array_mut().into_iter().flatten() {
-            if p["type"] == "image_url" {
-                *p = json!({"type": "text", "text": "(an earlier image, no longer shown)"});
-                dropped_img = true;
-            }
-        }
-    }
-    if dropped_img {
-        return true;
-    }
-    let head = usize::from(msgs.first().is_some_and(|m| m["role"] == "system"));
-    if msgs.len() <= head + 1 {
-        return false;
-    }
-    msgs.remove(head);
-    while msgs.len() > head + 1 && msgs[head]["role"] != "user" {
-        msgs.remove(head);
-    }
-    true
+    false
 }
 
 fn via() -> Option<std::sync::Arc<Via>> {
@@ -687,6 +664,38 @@ pub fn api_body(model: &str, messages: &Value, temperature: f64, max_tokens: i64
         "thinking": {"type": if think { "enabled" } else { "disabled" }},
     })
 }
+
+fn effort_word(budget: Option<i64>) -> &'static str {
+    match budget { None | Some(0) => "off", Some(1..=1024) => "low", _ => "high" }
+}
+
+// Strata 的 Qwen4 讀 reasoning_effort。本機自動連線也可能由 llama.cpp 接手。
+fn api_effort(remote: &Remote, body: &mut Value, budget: Option<i64>) {
+    let local_qwen = remote.model.to_ascii_lowercase().contains("qwen4")
+        && crate::localsvc::strata_base(&remote.base);
+    if remote.provider == "strata" || local_qwen {
+        let level = effort_word(budget);
+        body.as_object_mut().unwrap().remove("thinking");
+        body["reasoning_effort"] = json!(level);
+        if local_qwen {
+            body["chat_template_kwargs"] = json!({"enable_thinking":level != "off","reasoning_effort":level});
+            if let Some(n) = budget { body["thinking_budget_tokens"] = json!(n); }
+        }
+    }
+}
+
+fn request_budget(body: &Value) -> Option<i64> {
+    match body["effort"].as_str() {
+        Some(level) => crate::agent::think_budget(level),
+        None if truthy(body.get("think")) => Some(PE_THINK_BUDGET),
+        _ => None,
+    }
+}
+
+fn budget_payload(msgs: &Value, temperature: f64, seed: i64, tokens: i64, budget: Option<i64>) -> Value {
+    with_think_budget(payload(msgs, temperature, seed, budget.is_some(), Some(tokens + budget.unwrap_or(0)), true), budget)
+}
+
 
 /// 生圖助手／認識 LoRA 鎖定單次請求的本機模型計畫：避免判斷 blind／NO_35B 與實際啟動 llama-server 之間重讀設定造成競態
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -911,21 +920,7 @@ pub fn json_obj(text: &str) -> Option<Map<String, Value>> {
 
 /// Anima 提示詞的「tag 段」到第一個英文句子為止（tag 全小寫、字數少）
 pub(crate) fn anima_split(p: &str) -> (Vec<String>, String) {
-    // 括號裡的逗號不切（"heterochromia (if applicable, or …)" 要當成同一個 tag）
-    let mut parts: Vec<&str> = Vec::new();
-    let (mut depth, mut start) = (0i32, 0);
-    for (i, c) in p.char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' => depth = (depth - 1).max(0),
-            ',' if depth == 0 => {
-                parts.push(&p[start..i]);
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    parts.push(&p[start..]);
+    let parts = comma_parts(p, &[',']);
     let mut tags = Vec::new();
     for (i, part) in parts.iter().enumerate() {
         let t = part.trim();
@@ -940,6 +935,25 @@ pub(crate) fn anima_split(p: &str) -> (Vec<String>, String) {
         }
     }
     (tags, String::new())
+}
+
+pub(crate) fn comma_parts<'a>(p: &'a str, separators: &[char]) -> Vec<&'a str> {
+    // 括號裡的逗號不切（"heterochromia (if applicable, or …)" 要當成同一個 tag）
+    let mut parts: Vec<&str> = Vec::new();
+    let (mut depth, mut start) = (0i32, 0);
+    for (i, c) in p.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = (depth - 1).max(0),
+            _ if depth == 0 && separators.contains(&c) => {
+                parts.push(&p[start..i]);
+                start = i + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    parts.push(&p[start..]);
+    parts
 }
 
 /// 圖的實際長寬比換成最接近的官方比例（讀圖模型看到的是縮過的圖，自己報的比例常常不對）
@@ -1045,7 +1059,7 @@ pub fn fix_anima_tags(p: &str) -> String {
     }
     let mut s = out.join(", ");
     if !rest.is_empty() {
-        s.push_str(", ");
+        if !s.is_empty() { s.push_str(", "); }
         s.push_str(&rest);
     }
     s
@@ -1247,6 +1261,10 @@ impl Core {
         kind: &str,
         _quant: Option<&str>,
     ) -> Result<(PathBuf, Option<PathBuf>), PeError> {
+        self.model_files_for(kind, None)
+    }
+
+    fn model_files_for(&self, kind: &str, requested: Option<&str>) -> Result<(PathBuf, Option<PathBuf>), PeError> {
         let dir = self.models.display();
         // 助手：adult_vision@9b／adult_vision@35b 指定腦袋
         let (kind, brain) = match kind.split_once('@') {
@@ -1265,7 +1283,8 @@ impl Core {
             // 通用版去審查模型：Qwen3.6-35B-A3B heretic 或 Qwen3.5-9B abliterated。
             // adult 只寫文字、不載 mmproj；adult_vision（導演台看角色圖）同一個模型加上它的 mmproj
             let (mmprojs, files) = self.general_files();
-            let pref = self.general.lock().map(|g| g.clone()).unwrap_or_default();
+            let pref = requested.map(str::to_owned)
+                .unwrap_or_else(|| self.general.lock().map(|g| g.clone()).unwrap_or_default());
             // 2026-10-29 使用者：「讓別人自己決定要用什麼模型」：設定頁可以直接指定 LLM 資料夾裡的某個檔。
             // 那個檔不見了（搬走、刪掉）就照自動挑，不讓改寫整個壞掉
             let chosen = (!matches!(pref.as_str(), "" | "auto" | "9b" | "35b"))
@@ -1811,6 +1830,22 @@ impl Core {
         })
     }
 
+    fn compute_key(kind: &str, ngl: i64, model: &Path, mmproj: Option<&Path>, cfg: AgentCompute) -> Value {
+        let mut key = Self::ensure_key(kind, ngl, model, mmproj);
+        if matches!(kind, "adult@35b" | "adult_vision@35b") {
+            let mut effective = cfg;
+            if ngl < 99 || !is_moe(&file_name(model)) {
+                effective.cpu_moe = None;
+                effective.fit_mib = None;
+            }
+            if ngl < 99 || is_moe(&file_name(model)) { effective.gpu_layers = None; }
+            if ngl == 0 { effective.kv = None; effective.flash = None; }
+            if let Some(ctx) = effective.ctx { key["ctx"] = json!(ctx); }
+            key["agent_compute"] = json!(effective);
+        }
+        key
+    }
+
     /// 確保 llama-server 跑著對的模型（kind＝t2i／i2i）和對的 GPU 層數。已經在跑就直接用；不對就重開。
     /// before_start(ngl, 第幾次)：真的要啟動前呼叫（生圖站用來叫 ComfyUI 釋放顯存、等它放完）。
     /// 第一次因為顯存不夠失敗，會用「第 1 次」再叫一次（等久一點）重試一次。回傳 (是否新啟動, 載入秒數)
@@ -1822,23 +1857,25 @@ impl Core {
         timeout: Duration,
     ) -> Result<(bool, f64), PeError> {
         let (model, mmproj) = self.model_files(kind, None)?;
-        self.ensure_resolved(kind, &model, mmproj.as_deref(), ngl, before_start, timeout)
+        self.ensure_resolved(kind, &model, mmproj.as_deref(), ngl, AgentCompute::default(), before_start, timeout)
     }
 
     /// 以已鎖定的 (model, mmproj) 路徑啟動或重用 llama-server，避免跨步驟重讀設定造成競態
-    pub fn ensure_resolved(
+    #[allow(clippy::too_many_arguments)]
+    fn ensure_resolved(
         &self,
         kind: &str,
         model: &Path,
         mmproj: Option<&Path>,
         ngl: i64,
+        cfg: AgentCompute,
         before_start: impl Fn(i64, u32),
         timeout: Duration,
     ) -> Result<(bool, f64), PeError> {
         let model_name = file_name(model);
         crate::diagnostics::snapshot("llm_model_requested", &json!({"kind":kind,"gpu_layers_requested":ngl,"model":model,"mmproj":mmproj,"loaded_confirmed":false}));
-        let ctx = if kind == "joy" { 4096 } else if kind.starts_with("adult_vision@") || kind.starts_with("adult@") { AGENT_CTX } else { CTX };
-        let want = Self::ensure_key(kind, ngl, model, mmproj);
+        let want = Self::compute_key(kind, ngl, model, mmproj, cfg);
+        let ctx = want["ctx"].as_i64().unwrap_or(CTX);
         let _g = win::FileLock::acquire(&self.lock, Duration::from_secs(180))?;
         let mut s = self.read_state();
         // 上次可能因為 8199 被占走而用了別的 port：先沿用，才對得上還在跑的那顆 llama-server
@@ -1896,28 +1933,7 @@ impl Core {
                 args.push("--no-mmproj-offload".into());
             }
         }
-        if ngl == 0 {
-            args.extend(["--device".into(), "none".into()]); // 真正的 CPU 模式：連提示詞處理都不碰顯卡
-        } else if is_moe(&model_name) {
-            // MoE（35B-A3B）：專家權重放記憶體、其餘放顯卡。GPU 模式後 30 層的專家留在 CPU（3070 實測 43 token／秒、顯存 7.6GB），
-            // 部分模式全部 40 層專家都放 CPU（顯存約 3GB）。-ngl 一律 99（層數交給 -ncmoe 決定）
-            let i = args.iter().position(|a| a == "-ngl").expect("-ngl") + 1;
-            args[i] = "99".into();
-            let cpu_layers = moe_cpu_layers(&model_name, ngl);
-            args.extend(
-                [
-                    "-ncmoe",
-                    &cpu_layers.to_string(),
-                    "-ctk",
-                    "q8_0",
-                    "-ctv",
-                    "q8_0",
-                    "-fa",
-                    "on",
-                ]
-                .map(String::from),
-            );
-        }
+        apply_compute_args(&mut args, &model_name, ngl, &want);
         let shown: Vec<String> = std::iter::once(file_name(&self.bin))
             .chain(args.iter().map(|a| {
                 if Path::new(a).is_absolute() {
@@ -2128,9 +2144,41 @@ fn pick_small(files: &[PathBuf]) -> Option<PathBuf> {
         })
 }
 
-/// GPU 模式時 MoE 專家留在 CPU 的層數（部分模式全部放 CPU）。
-/// 推測（2026-12-12 3070 8GB＋32GB 實測兩顆）：Qwen3.6-35B 留 30 層最快；Qwen4-35B 留 30 層會塞爆顯存、5 分鐘沒回應，
-/// 全部 40 層放 CPU 才順（12-07 獨立測 23～31 token／秒）。換大顯卡或 llama.cpp 改了自動分配，再重測
+/// 沿用同一份啟動比對資料，確保改參數後不會誤用先前的程序。
+fn apply_compute_args(args: &mut Vec<String>, model_name: &str, ngl: i64, want: &Value) {
+    if ngl == 0 {
+        args.extend(["--device".into(), "none".into()]); // 真正的 CPU 模式：連提示詞處理都不碰顯卡
+    } else if is_moe(model_name) {
+        // -ncmoe 指定前 N 層的專家權重留在 CPU，其餘由 llama.cpp 分配。
+        let i = args.iter().position(|a| a == "-ngl").expect("-ngl") + 1;
+        if let Some(margin) = want["agent_compute"]["fit_mib"].as_u64() {
+            // --fit 只會調整未指定的參數。保留固定上下文，移除 -ngl，略過 -ncmoe。
+            args.drain(i - 1..=i);
+            let reserve = margin + if args.iter().any(|s| s == "--mmproj") { 1024 } else { 0 };
+            args.extend(["--fit".into(), "on".into(), "--fit-target".into(), reserve.to_string()]);
+        } else {
+            args[i] = "99".into();
+            let cpu_layers = want["agent_compute"]["cpu_moe"].as_i64().unwrap_or_else(|| moe_cpu_layers(model_name, ngl));
+            args.extend(["-ncmoe".into(), cpu_layers.to_string()]);
+        }
+    } else if let Some(layers) = want["agent_compute"]["gpu_layers"].as_u64() {
+        if let Some(i) = args.iter().position(|s| s == "-ngl") { args[i+1] = layers.to_string(); }
+        if layers == 0 && args.iter().any(|s| s == "--mmproj") { args.push("--no-mmproj-offload".into()); }
+    }
+    let cfg = &want["agent_compute"];
+    if ngl > 0 && (is_moe(model_name) || cfg["kv"].is_number() || cfg["flash"].is_boolean()) {
+        let cache = match cfg["kv"].as_u64() { Some(4) => "q4_0", Some(16) => "f16", _ => "q8_0" };
+        let fa = if cfg["flash"] == false { "off" } else { "on" };
+        args.extend(["-ctk", cache, "-ctv", cache, "-fa", fa].map(String::from));
+    }
+    for (opt, flag) in [("threads", "-t"), ("batch_threads", "-tb")] {
+        if let Some(n) = want["agent_compute"][opt].as_u64() {
+            args.extend([flag.to_owned(), n.to_string()]);
+        }
+    }
+}
+
+/// Qwen4 35B 預設保守配置。8GB 卡純文字短測 37 可跑，看圖另測。
 fn moe_cpu_layers(model_name: &str, ngl: i64) -> i64 {
     if ngl < 99 || qwen_version(model_name).0 >= 4 {
         99
@@ -2271,6 +2319,12 @@ pub fn brain_fell_back(brain: &str, model: &str) -> bool {
 /// MoE（35B-A3B）照模型卡「不思考」的建議加 presence_penalty 1.5：不加的話偶爾會一直重複同樣的句子寫到上限
 /// （2026-10-10 實測 16 次：不加最長 1097 token，加了 204～450）
 pub fn tune_for(model: &str, mut p: Value) -> Value {
+    if model.to_ascii_lowercase().contains("qwen4") && p["chat_template_kwargs"].is_object() {
+        let budget = p["thinking_budget_tokens"].as_i64();
+        if budget.is_some() || p["chat_template_kwargs"]["enable_thinking"] == false {
+            p["chat_template_kwargs"]["reasoning_effort"] = json!(effort_word(budget));
+        }
+    }
     if is_moe(model) {
         p["presence_penalty"] = json!(1.5);
     }
@@ -2801,6 +2855,7 @@ pub struct Service {
     hub: Hub,
     /// 一次只跑一個改寫
     lock: Arc<tokio::sync::Mutex<()>>,
+    working_compute: Mutex<HashMap<String, AgentCompute>>,
     waiting: AtomicI64,
     /// 請求編號 → 取消用
     cancels: Mutex<HashMap<String, CancellationToken>>,
@@ -2859,6 +2914,7 @@ impl Service {
             settings_path: settings_path.to_path_buf(),
             hub,
             lock: Arc::new(tokio::sync::Mutex::new(())),
+            working_compute: Mutex::new(HashMap::new()),
             waiting: AtomicI64::new(0),
             cancels: Mutex::new(HashMap::new()),
             last: Mutex::new(Value::Null),
@@ -3041,6 +3097,20 @@ impl Service {
         self.lock.try_lock().is_err()
     }
 
+    /// 漫畫試畫沿用漫畫助手選單。鎖定本機檔案，明選的模型遺失時不可悄悄換另一顆。
+    pub fn comic_artist(&self, name: &str) -> Result<LocalAgentPlan, String> {
+        if name == "35b" {
+            return self.resolve_local_agent(name, false);
+        }
+        let core = self.core.as_ref().ok_or_else(|| "請先安裝本機生圖助手".to_string())?;
+        let brain = if is_big_brain(name) { "35b" } else { "9b" };
+        let plan = core.resolve_local_agent(name, brain, false).map_err(|e| e.0)?;
+        if !plan.custom || plan.model_name() != name {
+            return Err("找不到指定的本機畫家，請重新選擇漫畫助手模型".into());
+        }
+        Ok(plan)
+    }
+
     pub fn has_general_model(&self, name: &str) -> bool {
         self.core.as_ref().is_some_and(|core| {
             core.general_files().1.iter().any(|file| file_name(file) == name)
@@ -3126,21 +3196,27 @@ impl Service {
     }
 
     /// 按下生成前呼叫：GPU／部分模式的 llama-server 占著顯存，ComfyUI 會爆或變很慢，先關掉（正在改寫就等它寫完）
-    pub async fn release_for_generation(&self) -> bool {
-        // 繪匣自己開的本機模型服務（Strata 等）也關掉；正在改寫就等它寫完
-        if crate::localsvc::has_children() {
-            let _g = self.lock.lock().await;
-            crate::localsvc::release();
-        } else {
-            crate::localsvc::release();
-        }
+    pub async fn release_for_generation(&self) -> Result<(), String> {
+        self.handoff_generation(false,false).await
+    }
+
+    pub async fn before_image(&self,model:Option<u64>,batch:i64,pixels:i64)->Result<(),String>{
+        let mode=crate::localsvc::resources::mode(self.opt("memory_policy").as_str());
+        let has_local=crate::localsvc::counts().2>0 || self.core.clone().is_some_and(|c| !c.read_state().is_empty());
+        let keep=has_local && crate::localsvc::resources::plan(&self.comfy,mode,model,batch,pixels).await;
+        self.handoff_generation(keep,mode=="low").await
+    }
+
+    async fn handoff_generation(&self,keep:bool,low:bool)->Result<(),String>{
+        crate::localsvc::handoff(keep).await?;
+        if keep {return Ok(())}
         let Some(core) = self.core.clone() else {
-            return false;
+            return Ok(());
         };
         let c = core.clone();
         let st = run_blocking(move || c.read_state()).await;
-        if st.is_empty() || st.get("ngl").and_then(py::int).unwrap_or(0) == 0 {
-            return false; // 沒在跑；CPU 模式不占顯存
+        if st.is_empty() || (!low && st.get("ngl").and_then(py::int).unwrap_or(0) == 0) {
+            return Ok(()); // 沒在跑；CPU 模式不占顯存
         }
         {
             let _g = self.lock.lock().await;
@@ -3149,7 +3225,7 @@ impl Service {
             }
         }
         self.push_status();
-        true
+        Ok(())
     }
 
     pub fn cancel(&self, rid: &str) -> bool {
@@ -3170,7 +3246,15 @@ impl Service {
     // ---------------------------------------------------------------- 圖片
     /// 參考圖縮到看得清楚就好（張數越多越小），轉成 PNG
     fn load_images(input_dir: &Path, names: &[String]) -> Result<Vec<Vec<u8>>, PeError> {
-        let n = names.len();
+        Self::load_paths(&Self::input_paths(input_dir, names))
+    }
+
+    fn input_paths(dir: &Path, names: &[String]) -> Vec<PathBuf> {
+        names.iter().map(|name| dir.join(file_name(Path::new(name)))).collect()
+    }
+
+    fn load_paths(paths: &[PathBuf]) -> Result<Vec<Vec<u8>>, PeError> {
+        let n = paths.len();
         let budget = if n <= 1 {
             1024.0 * 1024.0
         } else if n <= 3 {
@@ -3178,12 +3262,11 @@ impl Service {
         } else {
             448.0 * 448.0
         };
-        names
+        paths
             .iter()
-            .map(|name| {
-                let base = file_name(Path::new(name));
-                let p = input_dir.join(&base);
-                let im = image::open(&p)
+            .map(|p| {
+                let base = file_name(p);
+                let im = image::open(p)
                     .map_err(|e| PeError(format!("讀不到參考圖 {base}：{e}")))?
                     .to_rgb8();
                 let (w, h) = (im.width() as f64, im.height() as f64);
@@ -3223,8 +3306,10 @@ impl Service {
             Some(r) if r.api => {
                 let t = b["temperature"].as_f64().unwrap_or(0.7);
                 let mt = b["max_tokens"].as_i64().unwrap_or(4096);
-                let mut ab = api_body(&r.model, &b["messages"], t, mt, false);
+                let budget = b["thinking_budget_tokens"].as_i64();
+                let mut ab = api_body(&r.model, &b["messages"], t, mt, budget.is_some());
                 crate::brains::apply_params(&mut ab, &params, true);
+                api_effort(r, &mut ab, budget);
                 let (text, think, t) = self.send_api(r, ab, em, zh).await?;
                 Ok((crate::brains::with_prefill(v.preset.as_ref(), &text), think, t))
             }
@@ -3274,9 +3359,12 @@ impl Service {
                 Err(Fail::Error(e)) => {
                     let mut nb = b.clone();
                     if !fit_context(&mut nb, &e) {
+                        if context_overflow(&e) {
+                            return Err(Fail::Error(format!("模型無法容納這次的完整內容。已保留對話和附圖，可換容量更大的模型，或另開對話。原始訊息｜{e}")));
+                        }
                         return Err(Fail::Error(e));
                     }
-                    em.emit("status", json!({"phase": "generating", "msg": "對話超過模型的上下文長度：把回覆上限或舊對話收短，再送一次…"})).await?;
+                    em.emit("status", json!({"phase": "generating", "msg": "保留完整對話與附圖，縮短回答上限後重試…"})).await?;
                     smaller = Some(nb);
                 }
                 other => return other,
@@ -3427,16 +3515,20 @@ impl Service {
         ngl: i64,
         em: &Emitter,
     ) -> Result<f64, Fail> {
-        self.ensure_with_files(core, kind, None, ngl, em).await
+        if via().is_some_and(|v| v.remote.is_some()) { return Ok(0.0); }
+        let (c, k) = (core.clone(), kind.to_string());
+        let (model, mm) = run_blocking(move || c.model_files(&k, None)).await?;
+        self.ensure_profiled(core, kind, (&model, mm.as_deref()), ngl, em).await.map(|(load, _)| load)
     }
 
     async fn ensure_with_files(
         &self,
         core: &Arc<Core>,
         kind: &str,
-        resolved: Option<(&Path, Option<&Path>)>,
+        resolved: (&Path, Option<&Path>),
         ngl: i64,
         em: &Emitter,
+        cfg: AgentCompute,
     ) -> Result<f64, Fail> {
         // 這次改寫走外接 API／雲端：不用載本機模型
         if via().is_some_and(|v| v.remote.is_some()) {
@@ -3457,15 +3549,9 @@ impl Service {
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
         }
-        let (model_path, mmproj_path) = match resolved {
-            Some((m, mm)) => (m.to_path_buf(), mm.map(Path::to_path_buf)),
-            None => {
-                let (c, k) = (core.clone(), kind.to_string());
-                run_blocking(move || c.model_files(&k, None)).await?
-            }
-        };
+        let (model_path, mmproj_path) = (resolved.0.to_path_buf(), resolved.1.map(Path::to_path_buf));
         let c = core.clone();
-        let want_key = Core::ensure_key(kind, ngl, &model_path, mmproj_path.as_deref());
+        let want_key = Core::compute_key(kind, ngl, &model_path, mmproj_path.as_deref(), cfg);
         let ready = run_blocking(move || {
             let st = c.read_state();
             !st.is_empty()
@@ -3550,6 +3636,7 @@ impl Service {
                 &model_path,
                 mmproj_path.as_deref(),
                 ngl,
+                cfg,
                 free_comfy,
                 Duration::from_secs(180),
             )
@@ -3571,7 +3658,7 @@ impl Service {
         prev: &str,
         temperature: f64,
         seed: i64,
-        think: bool,
+        think: Option<i64>,
         kind: &str,
         request: &str,
         em: &Emitter,
@@ -3608,11 +3695,11 @@ impl Service {
                                     &msgs,
                                     temperature,
                                     seed + attempt,
-                                    think,
+                                    think.is_some(),
                                     Some(official_max_tokens(kind)),
                                     true,
                                 ),
-                                think.then_some(PE_THINK_BUDGET),
+                                think,
                             ),
                         ),
                         em,
@@ -3742,12 +3829,9 @@ impl Service {
             None => 0,
             Some(v) => py::int(v).ok_or_else(|| Fail::Error("seed 要是整數".into()))?,
         };
-        let think = truthy(Some(
-            &body
-                .get("think")
-                .cloned()
-                .unwrap_or_else(|| self.opt("pe_think")),
-        ));
+        let think = if body.get("effort").is_none() && body.get("think").is_none() && truthy(Some(&self.opt("pe_think"))) {
+            Some(PE_THINK_BUDGET)
+        } else { request_budget(body) };
         let noct = truthy(body.get("noct_anime"));
         let ratio = py::or(body.get("ratio"), None)
             .map(str_of)
@@ -3768,7 +3852,8 @@ impl Service {
             ("ratio", json!(ratio)),
             ("temperature", json!(py::round(temperature, 3))),
             ("seed", json!(seed)),
-            ("think", json!(think)),
+            ("think", json!(think.is_some())),
+            ("effort", json!(effort_word(think))),
             ("noct_anime", json!(noct)),
             ("model", json!(model_name)),
         ];
@@ -3929,7 +4014,7 @@ impl Service {
         }
         if want_zh && !truthy(result.get("fallback")) {
             let prompt = result.get("prompt").map(str_of).unwrap_or_default();
-            let (zh, secs) = self.zh(core, &prompt, em).await?;
+            let (zh, secs) = self.zh(core, &prompt, em, crate::agent::think_budget(body["zh_effort"].as_str().unwrap_or("off"))).await?;
             result.insert("zh".into(), json!(zh));
             result.insert("zh_seconds".into(), json!(secs));
         }
@@ -4017,6 +4102,7 @@ impl Service {
         ));
         let mut parts = vec![
             ("task", json!("adult")),
+            ("effort", json!(effort_word(request_budget(body)))),
             ("idea", json!(idea)),
             ("pose", json!(want)),
             ("pose_control", json!(use_control)),
@@ -4086,7 +4172,7 @@ impl Service {
                         {"role": "user", "content": idea},
                     ]);
                     let (raw, _, _) = self
-                        .chat(core, &payload(&msgs, 0.2, seed, false, Some(200), true), em, false)
+                        .chat(core, &budget_payload(&msgs, 0.2, seed, 200, request_budget(body)), em, false)
                         .await?;
                     let id = json_obj(&raw)
                         .and_then(|o| o.get("id").map(str_of))
@@ -4114,7 +4200,7 @@ impl Service {
                         let mut timings = json!({});
                         for attempt in 0..2 {
                             let (reply, spent) = format_attempt(attempt, self
-                                .chat(core, &tune_for(&model_name, payload(&msgs, temperature, seed + attempt, false, Some(1500), true)), em, false)).await;
+                                .chat(core, &tune_for(&model_name, budget_payload(&msgs, temperature, seed + attempt, 1500, request_budget(body))), em, false)).await;
                             let (raw, _, t) = reply?;
                             timings = t;
                             out = json_obj(&raw).and_then(|o| {
@@ -4150,7 +4236,7 @@ impl Service {
                             {"role": "user", "content": idea},
                         ]);
                         let (raw, _, t) = self
-                            .chat(core, &tune_for(&model_name, payload(&msgs, temperature, seed, false, Some(1500), true)), em, false)
+                            .chat(core, &tune_for(&model_name, budget_payload(&msgs, temperature, seed, 1500, request_budget(body))), em, false)
                             .await?;
                         let text = THINK.replace_all(&raw, "");
                         let text = FENCE.replace_all(strip(&text), "");
@@ -4194,7 +4280,7 @@ impl Service {
         }
         if want_zh && !truthy(result.get("fallback")) {
             let prompt = result.get("prompt").map(str_of).unwrap_or_default();
-            let (zh, secs) = self.zh(core, &prompt, em).await?;
+            let (zh, secs) = self.zh(core, &prompt, em, crate::agent::think_budget(body["zh_effort"].as_str().unwrap_or("off"))).await?;
             result.insert("zh".into(), json!(zh));
             result.insert("zh_seconds".into(), json!(secs));
         }
@@ -4234,8 +4320,10 @@ impl Service {
         core: &Arc<Core>,
         prompt: &str,
         em: &Emitter,
+        budget: Option<i64>,
     ) -> Result<(String, f64), Fail> {
-        let mut parts = vec![("task", json!("zh")), ("idea", json!(prompt))];
+        let mut parts = vec![("task", json!("zh")), ("idea", json!(prompt)), ("effort", json!(effort_word(budget)))];
+        if let Some(v) = via() { parts.extend(v.cache_parts()); }
         if let Some(t) = core.override_text("zh") {
             parts.push(("system", json!(sha256_hex(t.as_bytes()))));
         }
@@ -4262,7 +4350,7 @@ impl Service {
             let r = self
                 .chat(
                     core,
-                    &payload(&msgs, 0.7, 0, false, Some(1024), true),
+                    &budget_payload(&msgs, 0.7, 0, 1024, budget),
                     em,
                     true,
                 )
@@ -4332,22 +4420,23 @@ impl Service {
         temperature: f64,
         model: Option<&str>,
     ) -> Result<String, String> {
-        self.general_chat_local(rid, system, user, images, max_tokens, temperature, model, None, None).await
+        self.general_chat_local(rid, system, user, Self::input_paths(&self.input_dir, images), max_tokens, temperature, model, None, None, None).await
     }
 
     /// 本機那條，可以套指令預設（API 頁）
     #[allow(clippy::too_many_arguments)]
-    async fn general_chat_local(
+    pub(crate) async fn general_chat_local(
         self: &Arc<Self>,
         rid: &str,
         system: &str,
         user: &str,
-        images: &[String],
+        images: Vec<PathBuf>,
         max_tokens: i64,
         temperature: f64,
         model: Option<&str>,
         preset: Option<&crate::brains::Preset>,
         format_note: Option<&str>,
+        budget: Option<i64>,
     ) -> Result<String, String> {
         let core = self
             .core
@@ -4360,16 +4449,21 @@ impl Service {
             let imgs = if images.is_empty() {
                 vec![]
             } else {
-                let (dir, names) = (self.input_dir.clone(), images.to_vec());
-                run_blocking(move || Service::load_images(&dir, &names)).await?
+                run_blocking(move || Service::load_paths(&images)).await?
             };
+            let explicit = wanted.as_deref().is_some_and(|n| n.to_ascii_lowercase().ends_with(".gguf"));
             let choice = wanted.unwrap_or_else(|| self.opt("pe_general").as_str().unwrap_or("auto").to_string());
-            core.set_general(&choice);
-            // 有圖要掛 mmproj（adult_vision）；只寫文字時，已經開著的 adult_vision 也能用，省得重新載入
+            // 本次選擇與權重設定綁在同一份檔案，不寫回全站偏好，也不受 /api/state 更新影響。
+            let kind = if imgs.is_empty() { "adult" } else { "adult_vision" };
             let c = core.clone();
-            let running_kind = run_blocking(move || c.read_state().get("kind").and_then(Value::as_str).map(str::to_owned)).await;
-            let kind = if !imgs.is_empty() || running_kind.as_deref() == Some("adult_vision") { "adult_vision" } else { "adult" };
-            let model_name = file_name(&core.model_files(kind, None)?.0);
+            let (model, mmproj) = run_blocking(move || {
+                let files = c.model_files_for(kind, Some(&choice))?;
+                if explicit && !file_name(&files.0).eq_ignore_ascii_case(&choice) {
+                    return err("指定的本機語言模型已不在清單裡，請重新選擇");
+                }
+                Ok(files)
+            }).await?;
+            let model_name = file_name(&model);
             let content = if imgs.is_empty() {
                 json!(user)
             } else {
@@ -4380,17 +4474,18 @@ impl Service {
             let msgs = crate::brains::apply(preset, &json!([{"role": "system", "content": system}, {"role": "user", "content": content}]), format_note);
             crate::diagnostics::snapshot("general_chat_request",&json!({"rid":rid,"messages":msgs,"max_tokens":max_tokens,"temperature":temperature,"kind":kind,"model":model_name}));
             let _g = self.acquire(&em).await?;
-            self.ensure(&core, kind, self.ngl(), &em).await?;
+            let (_, loaded) = self.ensure_profiled(&core, kind, (&model, mmproj.as_deref()), self.ngl(), &em).await?;
             em.emit("status", json!({"phase": "generating", "msg": "撰寫中…"})).await?;
             core.set_busy(1);
             let seed = (now() * 1000.0) as i64;
-            let mut b = tune_for(&model_name, payload(&msgs, temperature, seed, false, Some(max_tokens), true));
+            let mut b = tune_for(&model_name, budget_payload(&msgs, temperature, seed, max_tokens, budget));
             if let Some(p) = preset {
                 crate::brains::apply_params(&mut b, &p.params, false);
             }
             let out = self.chat(&core, &b, &em, false).await;
             core.set_busy(0);
             let (raw, _, _) = out?;
+            self.remember_compute(loaded);
             Ok(clean_reply(&raw))
         })
         .await
@@ -4411,12 +4506,13 @@ impl Service {
         cloud: Option<&Remote>,
         preset: Option<&crate::brains::Preset>,
         format_note: Option<&str>,
+        budget: Option<i64>,
     ) -> Result<String, String> {
         use crate::brains::Brain;
         let (remote, api) = match brain {
             Brain::Local(m) => {
                 let m = Some(m.as_str()).filter(|m| !m.is_empty() && *m != "auto" && *m != "page");
-                return self.general_chat_local(rid, system, user, images, max_tokens, temperature, m, preset, format_note).await;
+                return self.general_chat_local(rid, system, user, Self::input_paths(&self.input_dir, images), max_tokens, temperature, m, preset, format_note, budget).await;
             }
             Brain::Cloud => (cloud.ok_or("雲端斷線了：到「雲端」那裡看狀態")?, false),
             Brain::Api { remote, .. } => (remote, true),
@@ -4442,14 +4538,15 @@ impl Service {
         self.hub_chat(&core, rid, "director_llm", false, |em| async move {
             em.emit("status", json!({"phase": "generating", "msg": "撰寫中…"})).await?;
             let out = if api {
-                let mut b = api_body(&remote.model, &msgs, temperature, max_tokens, false);
+                let mut b = api_body(&remote.model, &msgs, temperature, max_tokens + budget.unwrap_or(0), budget.is_some());
                 if let Some(p) = preset {
                     crate::brains::apply_params(&mut b, &p.params, true);
                 }
+                api_effort(remote, &mut b, budget);
                 self.send_api(remote, b, &em, false).await.map(|(text, think, t)| (crate::brains::with_prefill(preset, &text), think, t))
             } else {
                 let seed = (now() * 1000.0) as i64;
-                let mut b = payload(&msgs, temperature, seed, false, Some(max_tokens), true);
+                let mut b = budget_payload(&msgs, temperature, seed, max_tokens, budget);
                 if let Some(p) = preset {
                     crate::brains::apply_params(&mut b, &p.params, false);
                 }
@@ -4465,6 +4562,103 @@ impl Service {
             Ok(clean_reply(&raw))
         })
         .await
+    }
+
+    /// 一次只測一組草稿，不寫設定。共用助手鎖和取消通道，避免搶走進行中的模型。
+    pub async fn compute_bench(&self, id: &str, vision: bool, profile: &str, cfg: AgentCompute) -> Result<Value, String> {
+        let plan = self.resolve_local_agent("35b", vision)?;
+        let name = file_name(&plan.model);
+        if format!("{}:{name}",plan.kind) != profile || vision != plan.mmproj.is_some() {
+            return Err("模型已切換或缺少看圖檔，請重開效能設定".into());
+        }
+        let core = self.core().ok_or("本機引擎尚未就緒")?;
+        let _guard = self.lock.clone().try_lock_owned().map_err(|_|"助手忙碌中，請稍後再測")?;
+        let live = self.comfy.live();
+        if live.running.is_some() || live.queue_remaining > 0 || truthy(core.read_state().get("busy")) {
+            return Err("請等目前工作完成再測".into());
+        }
+        let ngl = self.ngl();
+        if ngl < 99 { return Err("請先在設定頁選 GPU 執行方式".into()); }
+        let content = if vision {
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::new_rgb8(512,512).write_to(&mut png,image::ImageFormat::Png).map_err(|e|e.to_string())?;
+            json!([image_part(png.get_ref()),{"type":"text","text":"Describe the colors and composition in detail."}])
+        } else { json!("用繁體中文詳細介紹台灣山區的氣候與地形。".repeat(8)) };
+        let c = core.clone();
+        let result = self.hub_chat(&core,id,"compute_bench",false,|em| async move {
+            let load = self.ensure_with_files(&c, &plan.kind, (&plan.model,plan.mmproj.as_deref()),ngl,&em,cfg).await?;
+            em.check()?;
+            c.set_busy(1);
+            let mut scores = Vec::new();
+            for (j, count) in [32,96,96].into_iter().enumerate() {
+                em.check()?;
+                let b = json!({"messages":[{"role":"user","content":content}],"seed":42,"temperature":0,
+                    "stream":true,"max_tokens":count,"ignore_eos":true,"cache_prompt":false,"timings_per_token":true});
+                let (_,_,t) = tokio::time::timeout(Duration::from_secs(150),self.chat_at(&c.url(),None,&b,&em,false))
+                    .await.map_err(|_|Fail::Error("效能測試逾時".into()))??;
+                if j > 0 {
+                    let speed = t["predicted_per_second"].as_f64().filter(|v|*v > 0.0)
+                        .ok_or_else(||Fail::Error("引擎未回報有效產字速度".into()))?;
+                    scores.push(speed);
+                }
+            }
+            Ok(json!({"speed":(scores[0]+scores[1])/2.0,"low":scores[0].min(scores[1]),"runs":scores,"load":load}))
+        }).await;
+        core.set_busy(0);
+        if !core.read_state().is_empty() {
+            run_blocking(move || core.stop("結束效能測試")).await.map_err(|e|e.0)?;
+        }
+        self.push_status();
+        result
+    }
+
+    pub fn compute_target(&self, vision: bool) -> Result<Value, String> {
+        let p = self.resolve_local_agent("35b", vision)?;
+        if vision && p.mmproj.is_none() { return Err("這顆模型缺少看圖投影檔".into()); }
+        let name = file_name(&p.model);
+        Ok(json!({"name":name, "moe":is_moe(&name), "key":format!("{}:{name}",p.kind)}))
+    }
+
+    // 同檔案、同用途共用已儲存的配置。沒有逐檔設定就維持各入口原預設，不套別顆的舊全域設定。
+    fn shared_profile<'a>(settings: &Value, kind: &'a str, name: &str) -> (&'a str, AgentCompute) {
+        let profile = match general_kind(kind) {
+            "adult" | "adult@35b" | "adult@9b" => "adult@35b",
+            "adult_vision" | "adult_vision@35b" | "adult_vision@9b" => "adult_vision@35b",
+            _ => return (kind, AgentCompute::default()),
+        };
+        let key = format!("{profile}:{name}");
+        if let Some(cfg) = settings.get("agent_profiles").and_then(|v| v.get(&key)).and_then(AgentCompute::parse) {
+            return (profile, cfg);
+        }
+        let legacy = if kind == profile { settings.get("agent_compute").and_then(AgentCompute::parse) } else { None };
+        (kind, legacy.unwrap_or_default())
+    }
+
+    async fn ensure_profiled(
+        &self, core: &Arc<Core>, kind: &str, files: (&Path, Option<&Path>), ngl: i64, em: &Emitter,
+    ) -> Result<(f64, Option<(String, AgentCompute)>), Fail> {
+        let name = file_name(files.0);
+        let (kind, cfg) = Self::shared_profile(&Value::Object(settings::load(&self.settings_path)), kind, &name);
+        let key = format!("{kind}:{name}");
+        let (seconds, used) = match self.ensure_with_files(core, kind, files, ngl, em, cfg).await {
+            Ok(load) => (load, cfg),
+            Err(Fail::Error(reason)) if cfg != AgentCompute::default() => {
+                em.check()?;
+                let old = self.working_compute.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
+                    .copied().filter(|old| *old != cfg).unwrap_or_default();
+                em.emit("status", json!({"phase":"loading","msg":"載入失敗，暫時退回可用設定…"})).await?;
+                crate::diagnostics::event("agent_compute_fallback", json!({"reason":reason,"profile":key}));
+                (self.ensure_with_files(core, kind, files, ngl, em, old).await?, old)
+            }
+            Err(e) => return Err(e),
+        };
+        Ok((seconds, matches!(kind, "adult@35b" | "adult_vision@35b").then_some((key, used))))
+    }
+
+    fn remember_compute(&self, loaded: Option<(String, AgentCompute)>) {
+        if let Some((key, used)) = loaded {
+            self.working_compute.lock().unwrap_or_else(|e| e.into_inner()).insert(key, used);
+        }
     }
 
     /// 共用對話入口（H3／拍攝單／預演等使用）：維持原 9b／35b 挑選規則，不受生圖助手自訂 GGUF 覆蓋牽連
@@ -4516,13 +4710,14 @@ impl Service {
         self.hub_chat(&core, rid, "agent_llm", local, |em| async move {
             let core = c;
             let seed = (now() * 1000.0) as i64;
-            let body = |model: &str| tune_for(model, ban_soft_words(with_think_budget(payload(messages, temperature, seed, think.is_some(), Some(max_tokens), true), think)));
+            let body = |model: &str| agent_payload(model, messages, temperature, seed, max_tokens, think);
             let busy = if think.is_some() { "思考中…" } else { "撰寫中…" };
             let out = match remote {
                 Some(r) if r.api => {
                     em.emit("status", json!({"phase": "generating", "msg": busy})).await?;
                     let mut b = api_body(&r.model, messages, temperature, max_tokens, think.is_some());
                     tune(&mut b, true);
+                    api_effort(r, &mut b, think);
                     // 外接 API 只回預填後面的部分：接回去，跟本機一樣
                     self.send_api(r, b, &em, false).await.map(|(text, think, t)| (crate::brains::with_prefill(preset, &text), think, t))
                 }
@@ -4554,20 +4749,15 @@ impl Service {
                     };
                     let model_name = file_name(&model_path);
                     let _g = self.acquire(&em).await?;
-                    self.ensure_with_files(
-                        &core,
-                        &kind,
-                        Some((&model_path, mmproj_path.as_deref())),
-                        self.ngl(),
-                        &em,
-                    )
-                    .await?;
+                    let files = (model_path.as_path(), mmproj_path.as_deref());
+                    let (_, loaded) = self.ensure_profiled(&core, &kind, files, self.ngl(), &em).await?;
                     em.emit("status", json!({"phase": "generating", "msg": busy})).await?;
                     core.set_busy(1);
                     let mut b = body(&model_name);
                     tune(&mut b, false);
                     let out = self.chat(&core, &b, &em, false).await;
                     core.set_busy(0);
+                    if out.is_ok() { self.remember_compute(loaded); }
                     out
                 }
             };
@@ -4582,8 +4772,8 @@ impl Service {
         // 本機模型（Strata 等）：先讓 ComfyUI 讓出顯存，需要時由繪匣開服務（localsvc.rs）
         if crate::localsvc::lookup(&r.base).is_some() {
             em.emit("status", json!({"phase": "loading", "msg": "讓 ComfyUI 讓出顯存、等本機模型…"})).await?;
-            crate::localsvc::prepare(&r.base, &self.comfy, &self.http).await.map_err(Fail::Error)?;
         }
+        let _local = crate::localsvc::prepare(&r.base, &self.comfy, &self.http).await.map_err(Fail::Error)?;
         // 400 分階段撤回不相容的欄位；空回／拒答的重送跟外層格式檢查共用額度。
         let rewrite = take_rewrite_flag(&mut b);
         let mut added_safety = rewrite && crate::brains::add_gemini_settings(&mut b, &r.base, &r.provider);
@@ -4761,6 +4951,75 @@ async fn run_blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static)
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn saved_compute_follows_the_selected_file_across_local_calls() {
+        let settings = json!({"agent_compute":{"cpu_moe":37},"agent_profiles":{
+            "adult@35b:Qwen4-35B-A3B.gguf":{"fit_mib":1280},
+            "adult_vision@35b:Qwen4-35B-A3B.gguf":{"fit_mib":2048}
+        }});
+        let name = "Qwen4-35B-A3B.gguf";
+        for entry in ["adult", "t2i", "adult@35b", "adult@9b"] {
+            let (kind, cfg) = Service::shared_profile(&settings, entry, name);
+            assert_eq!(kind, "adult@35b");
+            let want = Core::compute_key(kind, 99, Path::new(name), None, cfg);
+            let mut args = vec!["-ngl".to_owned(), "99".to_owned()];
+            apply_compute_args(&mut args, name, 99, &want);
+            assert_eq!(args.join(" "), "--fit on --fit-target 1280 -ctk q8_0 -ctv q8_0 -fa on");
+            assert_eq!(want["ctx"], AGENT_CTX);
+        }
+        for kind in ["adult_vision", "i2i", "adult_vision@35b"] {
+            assert_eq!(Service::shared_profile(&settings, kind, name).1.fit_mib, Some(2048));
+        }
+        assert_eq!(Service::shared_profile(&settings,"joy",name).1, AgentCompute::default());
+        assert_eq!(Service::shared_profile(&settings,"adult","other.gguf"), ("adult", AgentCompute::default()));
+        assert_eq!(Service::shared_profile(&settings,"adult@35b","other.gguf").1.cpu_moe, Some(37));
+    }
+
+    #[test]
+    fn agent_compute_scope_and_limits() {
+        for invalid in [json!({"threads":0}), json!({"batch_threads":129}), json!({"cpu_moe":100}),
+                        json!({"threads":"8"}), json!({"cpu_moe":-1}), json!({"cpu_moe":1.5}), json!({"args":"-m"})] {
+            assert!(AgentCompute::parse(&invalid).is_none());
+        }
+        let cfg = AgentCompute::parse(&json!({"cpu_moe":37,"threads":6,"batch_threads":8})).unwrap();
+        let key = |kind, ngl, cfg| Core::compute_key(kind, ngl, Path::new("Qwen4-35B-A3B.gguf"), None, cfg);
+        let args_for = |cfg| {
+            let mut args = vec!["-ngl".to_owned(), "99".to_owned()];
+            apply_compute_args(&mut args, "Qwen4-35B-A3B.gguf", 99, &key("adult@35b", 99, cfg));
+            args.join(" ")
+        };
+        let base = AgentCompute::default();
+        assert!(AgentCompute::parse(&json!({"fit_mib":513})).is_none());
+        assert!(AgentCompute::parse(&json!({"ctx":99999})).is_none());
+        assert!(AgentCompute::parse(&json!({"flash":false,"kv":4})).is_none());
+        let custom = AgentCompute::parse(&json!({"ctx":16384,"kv":16,"flash":false,"fit_mib":1536})).unwrap();
+        assert_eq!(key("adult@35b",99,custom)["ctx"],16384);
+        assert_eq!(args_for(custom),"--fit on --fit-target 1536 -ctk f16 -ctv f16 -fa off");
+        let auto = AgentCompute::parse(&json!({"fit_mib":1280})).unwrap();
+        assert!(AgentCompute::parse(&json!({"fit_mib":1280,"cpu_moe":37})).is_none());
+        assert!(AgentCompute::parse(&json!({"fit_mib":0})).is_none());
+        assert_eq!(args_for(auto), "--fit on --fit-target 1280 -ctk q8_0 -ctv q8_0 -fa on");
+        let mut vision = vec!["-ngl".to_owned(), "99".to_owned(), "--mmproj".to_owned(), "v.gguf".to_owned()];
+        apply_compute_args(&mut vision, "Qwen4-35B-A3B.gguf", 99, &key("adult_vision@35b", 99, auto));
+        assert_eq!(vision.join(" "), "--mmproj v.gguf --fit on --fit-target 2304 -ctk q8_0 -ctv q8_0 -fa on");
+        assert!(key("adult@35b", 16, auto)["agent_compute"].get("fit_mib").is_none());
+        assert_eq!(args_for(base), "-ngl 99 -ncmoe 99 -ctk q8_0 -ctv q8_0 -fa on");
+        assert_eq!(args_for(cfg), "-ngl 99 -ncmoe 37 -ctk q8_0 -ctv q8_0 -fa on -t 6 -tb 8");
+        assert!(args_for(AgentCompute { cpu_moe: Some(0), ..base }).contains("-ncmoe 0 "));
+        for k in ["adult@35b", "adult_vision@35b"] {
+            assert_eq!(key(k,99,cfg)["agent_compute"]["cpu_moe"], 37);
+            assert_ne!(key(k,99,cfg), key(k,99,AgentCompute::default()));
+            for ngl in [0, 16] {
+                assert!(key(k,ngl,cfg)["agent_compute"]["cpu_moe"].is_null());
+                assert_eq!(key(k,ngl,cfg)["agent_compute"]["threads"],6);
+            }
+        }
+        for k in ["adult", "adult@9b", "joy"] {
+            assert!(key(k,99,cfg).get("agent_compute").is_none());
+        }
+        assert!(Core::compute_key("adult@35b",99,Path::new("dense.gguf"),None,cfg)["agent_compute"]["cpu_moe"].is_null());
+    }
+
     /// 2026-10-26 朋友（AMD 9070 16GB）回報的 log：只認這次啟動之後的顯存不足，舊的那次不算
     #[test]
     fn vram_short_reads_only_the_latest_start() {
@@ -4858,7 +5117,7 @@ mod tests {
         assert!(is_aux_gguf("Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf") && !is_aux_gguf("Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"));
         assert!(is_aux_gguf("Qwen4-35B-A3B-Uncensored-LoRA.gguf") && is_aux_gguf("mtp-Qwen4-35B-A3B-Q8_0.gguf") && is_aux_gguf("dflash-Qwen4-35B-A3B-Q4_K_M.gguf"));
         assert!(!is_aux_gguf("Qwen3.6-35B-A3B-heretic-APEX-I-Compact.gguf") && !is_aux_gguf("Explorer-Qwen3.5-9B.gguf"));
-        // Qwen4 在 8GB 卡要全部專家放 CPU；Qwen3.6 照舊留 30 層；部分模式一律全放
+        // Qwen4 預設全部專家放 CPU；Qwen3.6 照舊留 30 層；部分模式一律全放
         assert_eq!((moe_cpu_layers("Qwen4-35B-A3B.gguf", 99), moe_cpu_layers("Qwen3.6-35B-A3B.gguf", 99), moe_cpu_layers("Qwen3.6-35B-A3B.gguf", 20)), (99, MOE_CPU_LAYERS, 99));
         // 舊 llama.cpp（b11505）讀 Qwen4 的錯誤；只看最後一次啟動
         let old = "[1] start llama-server -m Qwen4.gguf\nE llama_model_load: error loading model: error loading model vocabulary: unknown pre-tokenizer type: 'qwen4'\n";
@@ -5374,6 +5633,23 @@ mod tests {
     }
 
     #[test]
+    fn strata_effort_distinguishes_all_levels() {
+        let mut r = Remote { base:"http://127.0.0.1:39141/v1".into(), model:"qwen4-35b-a3b".into(), provider:"custom".into(), key:None, api:true };
+        for (level, budget) in [("off",None),("low",Some(1024)),("high",Some(3072))] {
+            let mut b = api_body(&r.model, &json!([]), 0.7, 300, budget.is_some());
+            api_effort(&r, &mut b, budget);
+            assert_eq!(b["reasoning_effort"], level);
+            assert_eq!(b["chat_template_kwargs"]["enable_thinking"], budget.is_some());
+            assert_eq!(b["thinking_budget_tokens"], json!(budget));
+            assert!(b.get("thinking").is_none());
+        }
+        r.base = "https://example.org/v1".into();
+        let mut b = json!({});
+        api_effort(&r, &mut b, Some(1024));
+        assert_eq!(b, json!({}));
+    }
+
+    #[test]
     fn api_body_only_standard_fields() {
         let b = api_body("m", &json!([]), 1.5, 2048, false);
         for k in ["seed", "top_k", "min_p", "logit_bias", "repeat_penalty", "chat_template_kwargs", "timings_per_token"] {
@@ -5491,13 +5767,16 @@ mod tests {
     }
 
     #[test]
-    fn soft_words_are_banned_as_single_tokens() {
-        let b = ban_soft_words(payload(&json!([]), 0.7, 1, false, Some(2000), true));
-        let l = b["logit_bias"].as_array().unwrap();
-        assert!(l.contains(&json!([" intimate", false])));
-        // 每個都要前面帶空白（Qwen 分詞器裡帶空白的才是單一 token），也不能擋到 Anima 的評級 tag sensitive
-        assert!(l.iter().all(|x| x[0].as_str().unwrap().starts_with(' ') && x[1] == json!(false)));
-        assert!(!l.iter().any(|x| x[0].as_str().unwrap().contains("sensitive")));
+    fn agent_payload_does_not_bias_tokens() {
+        let messages = json!([{"role":"user", "content":"intimate, sensual, suggestive, implied"}]);
+        for model in ["Qwen4-35B-A3B-UD-IQ4_XS.gguf", "remote-a3b", "custom"] {
+            for think in [None, Some(256)] {
+                let b = agent_payload(model, &messages, 0.7, 1, 2000, think);
+                assert!(b.get("logit_bias").is_none(), "{model} {think:?}");
+                assert_eq!(b["messages"], messages);
+                assert_eq!(b["chat_template_kwargs"]["enable_thinking"], think.is_some());
+            }
+        }
     }
 
     #[test]
@@ -5526,7 +5805,20 @@ mod fit_context_tests {
     }
 
     #[test]
-    fn prompt_too_long_drops_old_images_then_old_turns() {
+    fn preset_or_rejection_never_replaces_the_request_on_overflow() {
+        for suffix in ["Rejected: invalid JSON", "開始輸出"] {
+            let mut b = json!({"max_tokens": 512, "messages":[
+                {"role":"system","content":"sys"}, {"role":"user","content":"The user says: 畫海港"},
+                {"role":"assistant","content":"bad response"}, {"role":"user","content":suffix}
+            ]});
+            let original = b.clone();
+            assert!(!fit_context(&mut b, "llama-server 回應 400：exceed_context_size"));
+            assert_eq!(b, original);
+        }
+    }
+
+    #[test]
+    fn context_error_keeps_every_message_and_image() {
         let img = json!({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AA"}});
         let mut b = json!({"max_tokens": 4096, "messages": [
             {"role": "system", "content": "sys"},
@@ -5535,14 +5827,9 @@ mod fit_context_tests {
             {"role": "user", "content": [{"type": "text", "text": "b"}, img.clone()]},
         ]});
         let e = "llama-server 回應 400：{\"error\":{\"code\":400,\"message\":\"the request exceeds the available context size, try increasing it\",\"type\":\"exceed_context_size_error\"}}";
-        assert!(fit_context(&mut b, e));
-        assert_eq!(b["max_tokens"], json!(4096));
-        let s = b.to_string();
-        assert_eq!(s.matches("data:image").count(), 1);
-        assert!(fit_context(&mut b, e));
-        let m = b["messages"].as_array().unwrap();
-        assert_eq!((m.len(), m[0]["role"].as_str(), m[1]["role"].as_str()), (2, Some("system"), Some("user")));
+        let original = b.clone();
         assert!(!fit_context(&mut b, e));
+        assert_eq!(b, original);
     }
 
     #[test]
