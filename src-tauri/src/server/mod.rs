@@ -35,6 +35,8 @@ mod api_posewear;
 mod api_pwproxy;
 mod api_runninghub;
 mod api_sdapi;
+mod api_film;
+mod api_film_tela;
 mod api_studio;
 mod api_video;
 mod api_video_review;
@@ -811,6 +813,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/h3/info", get(api_h3::info))
         // 素材用 base64 包在 JSON 裡送（影片 15 秒以內、網頁擋 150MB 的檔，base64 多三分之一）：放寬全站 64MB 的限制。再大要改成串流上傳（大 JSON 很吃記憶體）
         .route("/api/h3/media", post(api_h3::media).layer(DefaultBodyLimit::max(220 * 1024 * 1024)))
+        .route("/api/h3/preview-graph", post(api_h3::preview_graph))
         .route("/api/h3/generate", post(api_h3::generate))
         .route("/api/h3/stop", post(api_h3::stop))
         .route("/mixdesk", get(api_mixdesk::page))
@@ -875,6 +878,10 @@ pub fn router(app: Shared) -> Router {
         .route("/api/voices/{id}/file", get(api_voice::file))
         .route("/api/voices/{id}", delete(api_voice::remove))
         // 影音工作台（剪輯台＝FableCut、拆幀台）
+        .route("/api/film/tela", get(api_film_tela::info).post(api_film_tela::shoot))
+        .route("/api/film/tela/{id}", get(api_film_tela::result).delete(api_film_tela::stop))
+        .route("/api/film/scan", post(api_film::scan::analyze).layer(DefaultBodyLimit::max(16 * 1024 * 1024 * 1024usize)))
+        .route("/api/film/render", post(api_film::render).layer(DefaultBodyLimit::max(16 * 1024 * 1024 * 1024usize)))
         .route("/api/studio/status", get(api_studio::status))
         .route("/api/studio/start", post(api_studio::start))
         .route("/api/studio/stop", post(api_studio::stop))
@@ -961,7 +968,7 @@ pub async fn update_idle(app: &Shared) -> Result<(), String> {
         .values().any(|d| matches!(d["status"].as_str(), Some("starting" | "downloading")));
     let busy = live.running.is_some() || live.queue_remaining > 0
         || !app.db.open_jobs().map_err(|_| "無法確認任務狀態，請稍後再更新")?.is_empty()
-        || app.h3.any_running() || app.agent.any_running() || app.agent.cloud.preparing() || app.director.any_running() || app.comic.any_running()
+        || app.h3.any_running() || api_film_tela::busy() || app.agent.any_running() || app.agent.cloud.preparing() || app.director.any_running() || app.comic.any_running()
         || pe["busy"] == true || pe["waiting"].as_i64().unwrap_or(0) > 0
         || civitai || api_models::any_downloading()
         || app.updates.setup_busy.get().is_some_and(|f| f());

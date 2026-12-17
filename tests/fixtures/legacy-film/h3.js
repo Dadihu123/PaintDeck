@@ -7,7 +7,6 @@ import { pickFromGallery, openLightboxRecord } from "./gallery.js";
 import { app } from "./state.js";
 import * as agent from "./agent.js";
 import * as drawer from "./assetdrawer.js";
-import * as tela from "./tela.js";
 
 const F = (id) => document.getElementById(id);
 /** 工作列表用的名字（websocket 先到時還不知道起手式名） */
@@ -876,17 +875,6 @@ function openAt(anchor, replaceAt) {
 }
 
 // ---------------------------------------------------------------- 長度與畫面
-/** 出片檔速：⚡快速＝3 秒／標準／4 步／開加速（RTX 3090 實測約 3 分鐘）；◆高畫質＝5 秒／高／8 步。 */
-function applyPreset(kind) {
-  const fast = kind !== "hq";
-  setSecs(fast ? 3 : 5);
-  F("h3Quality").value = fast ? "std" : "high";
-  F("h3Steps").value = fast ? "4" : "8";
-  F("h3Speedup").checked = true;
-  const sel = F("h3Preset");
-  if (sel) sel.value = fast ? "fast" : "hq";
-  try { paintSize(); } catch (e) { /* 版面還沒好就算了 */ }
-}
 function paintSize() {
   if (!board) return;
   // 跟 h3.rs 一樣：首幀 → 第一張釘圖 → 接續／原片／骨架影片 → 比例選項
@@ -1161,7 +1149,6 @@ function params() {
   if (F("h3TwoPass").checked && !F("h3TwoPass").disabled) p.two_pass = true;
   else if (F("h3SelfLift").checked && !F("h3SelfLift").disabled) p.selflift = true;
   if (F("h3Speedup").checked) p.speedup = true;
-  if (F("h3Upscale")?.checked) p.upscale = true;   // 成品放大 2×（SeedVR2）
   const seed = F("h3Seed").value.trim();
   p.seed = seed === "" ? -1 : +seed;
   p.loras = loras.filter((l) => l.name).map((l) => ({ name: l.name, strength: +l.strength || 1 }));
@@ -1242,6 +1229,8 @@ async function write() {
   if (!board) start(STARTS[0]);
   const idea = F("h3Idea").value.trim();
   if (!idea) return toast("先用中文寫想要的畫面、動作、台詞或聲音", "err");
+  const original = F("h3Prompt").value;
+  if (manual && original.trim() && !confirm("AI 分鏡會取代手寫的短片提示詞，要繼續嗎？")) return;
   const b = F("h3Write");
   b.disabled = true;
   setStatus("AI 寫分鏡中…", "");
@@ -1252,6 +1241,8 @@ async function write() {
       seconds: secs(), media: writerMedia(), plan, brain: F("h3Brain").value }, timeout: 10 * 60 * 1000 });
     // 寫的這段時間換了一支：不要蓋到別支
     if (board !== was) { setStatus("AI 寫好了，但已經換了一支：沒有填進去", ""); return; }
+    if (F("h3Prompt").value !== original) { setStatus("等待期間提示詞已修改，已保留你的內容", ""); return; }
+    F("h3PromptFold").open = true;
     if (r.plan) {
       applyPlan(r.plan, labels());
       manual = false;
@@ -1405,10 +1396,9 @@ async function placeAsset(it, p, toInput) {
 export function init() {
   // H3 影片台：中文外觀接在點子後面，圖和音檔放進素材板
   drawer.mount(F("h3Assets"), { family: () => "h3", insert: drawer.appendTo(F("h3Idea")), images: { place: placeAsset } });
+  F("h3Quality").value = "std";  // 瀏覽器重新整理會還原上次的選擇：預設一律標準
+  setSecs(5);
   start(STARTS[0]);
-  // 出片檔速：預設走快速檔（3 秒／標準／4 步／開加速），要畫質就選下拉的「高畫質」
-  F("h3Preset").onchange = () => applyPreset(F("h3Preset").value);
-  applyPreset("fast");
   F("h3Tpl").onchange = () => {
     const t = info?.templates.find((x) => x.id === F("h3Tpl").value);
     if (t) startTpl(t);
@@ -1432,7 +1422,11 @@ export function init() {
     if (e.data === "@") openAt(F("h3Prompt"), true);
   });
   F("h3At").onclick = () => openAt(F("h3At"), false);
-  F("h3Reset").onclick = () => { manual = false; compose(); };
+  F("h3Reset").onclick = () => {
+    if (manual && F("h3Prompt").value.trim() && !confirm("用分鏡重新組合會取代手寫的提示詞，確定重組？")) return;
+    manual = false;
+    compose();
+  };
   F("h3Secs").onchange = () => { paintBoard(); paintRuler(); compose(); paintSize(); };
   F("h3Quality").onchange = paintSize;
   // 二采跟 SelfLift 只能選一個
@@ -1476,11 +1470,6 @@ export function init() {
   F("h3LoraAdd").onclick = () => { loras.push({ name: "", strength: 1 }); paintLoras(); };
   F("h3Write").onclick = write;
   F("h3Go").onclick = go;
-  // Tela 快車道（原生 MiniMax-H3 引擎；見 js/tela.js）：沿用這一頁的提示詞與素材板
-  tela.init(() => {
-    const p = params();
-    return { prompt: p.prompt, seconds: p.seconds, aspect: p.aspect, quality: p.quality, items: p.items, seed: p.seed };
-  });
   // 雲端開著時每 30 秒更新一次（已開幾分鐘、花了多少）
   setInterval(() => { if (app.page === "director" && !F("h3Work").closest("section").hidden && !document.hidden && cloud?.pod) refreshCloud(); }, 30000);
 }

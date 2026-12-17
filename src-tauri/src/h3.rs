@@ -244,6 +244,10 @@ struct Plan {
     audio_pins: Vec<(String, f64)>,
     /// 接續：上一支的尾段當開頭
     prev: String,
+    // 影音台按時間軸取樣的連續 PNG，保留重複幀與順序。
+    motion: Vec<String>,
+    // 只在動作接續使用，釘在裁切後仍可見的最後一格。
+    motion_end: Option<String>,
     continue_audio: bool,
     /// 整段改造：原影片整段當引導
     source: String,
@@ -269,6 +273,12 @@ fn board_plan(p: &Value) -> R<Plan> {
         }
         let audio = truthy(it.get("audio"));
         match (s(it, "kind"), s(it, "use")) {
+            ("image", "motion") => pl.motion.push(name),
+            ("image", "motion_end") => {
+                if pl.motion_end.replace(name).is_some() {
+                    return err("動作接續只能指定一張收尾畫面");
+                }
+            }
             ("image", "ref") => images.push((name, None)),
             ("image", "anchor") => images.push((name, Some(num(it, "secs").unwrap_or(0.0)))),
             ("video", "ref") => {
@@ -291,6 +301,17 @@ fn board_plan(p: &Value) -> R<Plan> {
             ("audio", "ref") => pl.refs.audios.push(name),
             ("audio", "anchor") => pl.audio_pins.push((name, num(it, "secs").unwrap_or(0.0))),
             (k, u) => return err(format!("素材板看不懂這一格：{k}／{u}")),
+        }
+    }
+    if pl.motion_end.is_some() && pl.motion.is_empty() {
+        return err("指定動作收尾畫面需要 22 幀接續");
+    }
+    if !pl.motion.is_empty() {
+        if pl.motion.len() != CONTINUE_FRAMES as usize {
+            return err(format!("動作接續需要連續 {CONTINUE_FRAMES} 幀"));
+        }
+        if special != 0 || images.iter().any(|(_, t)| t.is_some()) || !pl.audio_pins.is_empty() || !pl.lora_mode.is_empty() {
+            return err("動作接續可搭配參考圖與收尾畫面，請先移除其他定點素材和控制影片");
         }
     }
     if special > 1 {
@@ -482,6 +503,7 @@ struct Prepared {
     mode: String,
     prompt: String,
     length: i64,
+    output_frames: i64,
     pl: Plan,
     two_pass: bool,
     selflift: bool,
@@ -514,6 +536,15 @@ fn prepare(p: &Value, input_dir: &Path, seed_offset: i64) -> R<Prepared> {
     let secs = num(p, "seconds").unwrap_or(5.0);
     let length = frames(secs);
     let pl = if mode == "board" { board_plan(p)? } else { legacy_plan(p, mode, length)? };
+    // 前段只給模型看，解碼後裁掉；17n+5 補出的尾格也不放進時間軸。
+    let (length, output_frames) = if pl.motion.is_empty() {
+        (length, length)
+    } else {
+        if !(5.0..=14.0).contains(&secs) || secs.fract() != 0.0 {
+            return err("動作接續的新增長度限 5～14 整秒");
+        }
+        (frames(secs + CONTINUE_FRAMES as f64 / FPS as f64), secs as i64 * FPS)
+    };
     let lora_trigger = MODE_LORAS.iter().find(|(m, ..)| *m == pl.lora_mode);
     if let Some((_, _, trig)) = lora_trigger {
         if !prompt.starts_with(trig) {
@@ -522,7 +553,7 @@ fn prepare(p: &Value, input_dir: &Path, seed_offset: i64) -> R<Prepared> {
     }
     let two_pass = truthy(p.get("two_pass"));
     let guided = !pl.first.is_empty() || !pl.last.is_empty() || !pl.pins.is_empty() || !pl.audio_pins.is_empty()
-        || !pl.prev.is_empty() || !pl.source.is_empty() || !pl.control.is_empty() || !pl.lora_mode.is_empty();
+        || !pl.motion.is_empty() || !pl.prev.is_empty() || !pl.source.is_empty() || !pl.control.is_empty() || !pl.lora_mode.is_empty();
     if two_pass && (if mode == "board" { guided } else { !matches!(mode, "t2v" | "ref2v") }) {
         return err("這個玩法還不能用高畫質二采（目前只有文生影片、多素材參考可以）：把「高畫質二采」取消勾選");
     }
@@ -545,7 +576,9 @@ fn prepare(p: &Value, input_dir: &Path, seed_offset: i64) -> R<Prepared> {
 
     // 畫布：首幀 → 第一張釘圖（第 0 秒的優先）→ 原影片尺寸（網頁量好帶 src_wh）→ 比例選項
     let pin0 = pl.pins.iter().find(|(_, t)| *t == 0.0).or(pl.pins.first()).map(|(n, _)| n.as_str());
-    let from = if !pl.first.is_empty() {
+    let from = if let Some(first) = pl.motion.first() {
+        Some(graphs::image_size(&input_dir.join(first))?)
+    } else if !pl.first.is_empty() {
         Some(graphs::image_size(&input_dir.join(&pl.first))?)
     } else if let Some(n) = pin0 {
         Some(graphs::image_size(&input_dir.join(n))?)
@@ -561,7 +594,16 @@ fn prepare(p: &Value, input_dir: &Path, seed_offset: i64) -> R<Prepared> {
         let up = |v: i64| ((v as f64 * UPSCALE / 32.0).round() as i64) * 32;
         (w, h, (up(w), up(h)))
     } else {
-        let (w, h) = canvas(s(p, "aspect"), quality, from);
+        let (w, h) = if !pl.motion.is_empty() && truthy(p.get("motion_native")) {
+            let (w, h) = from.ok_or_else(|| GraphError("缺少接續畫面尺寸".into()))?;
+            let (max_w, max_h) = canvas(s(p, "aspect"), quality, from);
+            if w < 256 || h < 256 || w % 32 != 0 || h % 32 != 0 || w > max_w || h > max_h {
+                return err("沿用原片尺寸需要寬高至少 256、皆為 32 的倍數，且不超過所選畫質。請取消沿用原片尺寸");
+            }
+            (w, h)
+        } else {
+            canvas(s(p, "aspect"), quality, from)
+        };
         (w, h, (w, h))
     };
 
@@ -598,6 +640,7 @@ fn prepare(p: &Value, input_dir: &Path, seed_offset: i64) -> R<Prepared> {
         mode: mode.to_string(),
         prompt,
         length,
+        output_frames,
         pl,
         two_pass,
         selflift,
@@ -709,6 +752,18 @@ fn finish_graph(g: &mut G, p: &Value, prep: &Prepared, tail: TailInputs) -> Valu
         let la = g.add("LoadAudio", json!({"audio": a}));
         positive = guide(g, positive, None, Some(la), *idx);
     }
+    if let Some((first, rest)) = prep.pl.motion.split_first() {
+        let mut batch = g.add("LoadImage", json!({"image": first}));
+        for name in rest {
+            let image = g.add("LoadImage", json!({"image": name}));
+            batch = g.add("ImageBatch", json!({"image1": batch, "image2": image}));
+        }
+        positive = guide(g, positive, Some(batch), None, 0);
+        if let Some(end) = &prep.pl.motion_end {
+            let image = g.add("LoadImage", json!({"image": end}));
+            positive = guide(g, positive, Some(image), None, CONTINUE_FRAMES + prep.output_frames - 1);
+        }
+    }
     if !prep.pl.prev.is_empty() {
         let lv = g.add("LoadVideo", json!({"file": prep.pl.prev}));
         let comp = g.add("GetVideoComponents", json!({"video": lv}));
@@ -775,21 +830,31 @@ fn finish_graph(g: &mut G, p: &Value, prep: &Prepared, tail: TailInputs) -> Valu
     };
     let images = g.add("VAEDecode", json!({"samples": samples, "vae": vae}));
     // 成品放大：SeedVR2 3B（2×）。用核心節點串起來：預處理 → tiled VAE 編碼 → 條件 → 1 步取樣 → tiled 解碼 → 對色
-    let images = if truthy(p.get("upscale")) {
+    let upscale = truthy(p.get("upscale"));
+    let images = if upscale {
         let sv_unet = g.add("UNETLoader", json!({"unet_name": SEEDVR2_UNET, "weight_dtype": "default"}));
         let sv_vae = g.add("VAELoader", json!({"vae_name": SEEDVR2_VAE}));
-        let pre = g.add("SeedVR2Preprocess", json!({"resized_images": images}));
-        let enc = g.add("VAEEncodeTiled", json!({"pixels": pre.clone(), "vae": sv_vae.clone(), "tile_size": 512, "overlap": 128, "temporal_size": 4096, "temporal_overlap": 8}));
+        // Preprocess 只補齊尺寸與幀數。後處理必須用補齊前的放大影像還原原幀數。
+        let resized = g.add("ImageScaleBy", json!({"image": images, "upscale_method": "bicubic", "scale_by": 2.0}));
+        let pre = g.add("SeedVR2Preprocess", json!({"resized_images": resized}));
+        let enc = g.add("VAEEncodeTiled", json!({"pixels": pre, "vae": sv_vae.clone(), "tile_size": 512, "overlap": 128, "temporal_size": 4096, "temporal_overlap": 8}));
         let cond = g.add("SeedVR2Conditioning", json!({"model": sv_unet.clone(), "vae_conditioning": enc.clone()}));
         let ks2 = g.add("KSampler", json!({"model": sv_unet, "positive": G::out(&cond, 0), "negative": G::out(&cond, 1),
                                               "latent_image": enc, "seed": prep.seed, "steps": 1, "cfg": 1.0,
                                               "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0}));
         let dec = g.add("VAEDecodeTiled", json!({"samples": ks2, "vae": sv_vae, "tile_size": 512, "overlap": 128, "temporal_size": 4096, "temporal_overlap": 8}));
-        g.add("SeedVR2PostProcessing", json!({"images": dec, "original_resized_images": pre, "color_correction_method": "lab"}))
+        g.add("SeedVR2PostProcessing", json!({"images": dec, "original_resized_images": resized, "color_correction_method": "lab"}))
     } else {
         images
     };
     let audio = g.add("VAEDecodeAudio", json!({"samples": samples, "vae": avae}));
+    let (images, audio) = if prep.pl.motion.is_empty() {
+        (images, audio)
+    } else {
+        let cut = g.add("ImageFromBatch", json!({"image": images, "batch_index": CONTINUE_FRAMES, "length": prep.output_frames}));
+        let sound = g.add("TrimAudioDuration", json!({"audio": audio, "start_index": CONTINUE_FRAMES as f64 / FPS as f64, "duration": prep.output_frames as f64 / FPS as f64}));
+        (cut, sound)
+    };
     let video = g.add("CreateVideo", json!({"images": images, "fps": FPS as f64, "audio": audio}));
     g.add("SaveVideo", json!({"video": video, "filename_prefix": "AnimaWeb/video", "format": "auto", "format.codec": "auto"}));
     if let Some(poster) = p.get("poster").and_then(Value::as_str) {
@@ -801,8 +866,9 @@ fn finish_graph(g: &mut G, p: &Value, prep: &Prepared, tail: TailInputs) -> Valu
         }
     }
     let (fw, fh) = prep.final_wh;
-    json!({"prompt": prep.prompt, "negative": "", "seed": prep.seed, "width": fw, "height": fh, "mode": "video", "family": "h3",
-           "h3_mode": prep.mode, "frames": prep.length, "fps": FPS, "preview": false, "two_pass": prep.two_pass, "selflift": prep.selflift,
+    let factor = if upscale { 2 } else { 1 };
+    json!({"prompt": prep.prompt, "negative": "", "seed": prep.seed, "width": fw * factor, "height": fh * factor, "mode": "video", "family": "h3",
+           "h3_mode": prep.mode, "frames": prep.output_frames, "fps": FPS, "preview": false, "two_pass": prep.two_pass, "selflift": prep.selflift,
            "split_encode": split_encode, "model": prep.model_name})
 }
 
@@ -993,7 +1059,7 @@ mod tests {
         D.get_or_init(|| {
             let d = std::env::temp_dir().join(format!("anima_h3_test_{}", std::process::id()));
             std::fs::create_dir_all(&d).unwrap();
-            for (name, w, h) in [("a.png", 1344, 768), ("b.png", 1344, 768), ("tall.png", 1000, 1500)] {
+            for (name, w, h) in [("a.png", 1344, 768), ("b.png", 1344, 768), ("tall.png", 1000, 1500), ("portrait.png", 704, 416)] {
                 image::RgbImage::new(w, h).save(d.join(name)).unwrap();
             }
             d
@@ -1283,6 +1349,29 @@ mod tests {
     }
 
     #[test]
+    fn seedvr2_doubles_the_decoded_frames_in_both_sampling_paths() {
+        let mut p = json!({"h3_mode":"board", "items":[], "prompt":"test", "quality":"standard", "seconds":3, "steps":4});
+        let (plain, base) = build(&p, &dir(), 0).unwrap();
+        assert!(by_class(&plain, "SeedVR2Preprocess").is_empty());
+        p["upscale"] = json!(true);
+        let sp = build_split(&p, &dir(), 0, "anima_h3_cond_upscale", true).unwrap();
+        for (nodes, info) in [build(&p, &dir(), 0).unwrap(), (sp.sample_nodes, sp.info)] {
+            for dim in ["width", "height"] {
+                assert_eq!(info[dim], 2 * base[dim].as_i64().unwrap());
+            }
+            assert_eq!(info["frames"], base["frames"]);
+            let video = &by_class(&nodes, "CreateVideo")[0]["inputs"];
+            let post = node(&nodes, &video["images"]);
+            assert_eq!(post["class_type"], "SeedVR2PostProcessing");
+            let original = &post["inputs"]["original_resized_images"];
+            let scale = node(&nodes, original);
+            assert_eq!(scale["class_type"], "ImageScaleBy");
+            assert_eq!(scale["inputs"]["scale_by"], 2.0);
+            assert_eq!(by_class(&nodes, "SeedVR2Preprocess")[0]["inputs"]["resized_images"], *original);
+        }
+    }
+
+    #[test]
     fn selflift_and_speedup_graph() {
         let p = json!({"h3_mode": "i2v", "prompt": "x", "first": "a.png", "selflift": true, "speedup": true, "steps": 12, "sampler": "res_multistep",
                        "loras": [{"name": "a.safetensors", "strength": 0.5}], "shift_video": 5});
@@ -1472,6 +1561,103 @@ mod tests {
         idxs.sort_unstable();
         assert_eq!(idxs, vec![-1, 0]);
         assert_eq!(by_class(&sp.sample_nodes, "MiniMaxChunkFeedForward")[0]["inputs"]["chunks"], 8);
+    }
+
+    #[test]
+    fn film_motion_trims_context_and_grid_padding() {
+        let mut p = board(Value::Array((0..22).map(|i| json!({"kind":"image","use":"motion","name":if i == 0 {"a.png"} else {"b.png"}})).collect()));
+        p["items"].as_array_mut().unwrap().push(json!({"kind":"image","use":"ref","name":"tall.png"}));
+        let split = build_split(&p, &dir(), 0, "motion", true).unwrap();
+        let (normal, info) = build(&p, &dir(), 0).unwrap();
+        assert_eq!(split.info["frames"], 120);
+        assert_eq!(info["frames"], 120);
+        assert_eq!(by_class(&split.sample_nodes, "EmptyMiniMaxH3LatentAV")[0]["inputs"]["length"], 158);
+        for graph in [&normal, &split.sample_nodes] {
+            assert_eq!(by_class(graph, "ImageBatch").len(), 21);
+            let guide = &by_class(graph, "MiniMaxH3AddGuide")[0]["inputs"];
+            assert_eq!(node(graph, &guide["image"])["class_type"], "ImageBatch");
+            let create = &by_class(graph, "CreateVideo")[0]["inputs"];
+            let video = &node(graph, &create["images"])["inputs"];
+            let audio = &node(graph, &create["audio"])["inputs"];
+            assert_eq!(video["batch_index"], 22);
+            assert_eq!(video["length"], 120);
+            assert_eq!(audio["start_index"], 22.0 / 24.0);
+            assert_eq!(audio["duration"], 5.0);
+        }
+        p["seconds"] = json!(15);
+        assert!(build(&p, &dir(), 0).is_err());
+        p["seconds"] = json!(14);
+        assert_eq!(build(&p, &dir(), 0).unwrap().1["frames"], 336);
+        p["items"][0]["use"] = json!("anchor");
+        assert!(build(&p, &dir(), 0).is_err());
+    }
+
+    #[test]
+    fn motion_native_preserves_compatible_canvas_only_when_requested() {
+        let mut p = board(Value::Array((0..22).map(|_| json!({"kind":"image","use":"motion","name":"portrait.png"})).collect()));
+        p["quality"] = json!("fast");
+        let (_, info) = build(&p, &dir(), 0).unwrap();
+        assert_eq!((info["width"].as_i64(), info["height"].as_i64()), (Some(832), Some(512)));
+        p["motion_native"] = json!(true);
+        let split = build_split(&p, &dir(), 0, "size", true).unwrap();
+        for (nodes, kind) in [(&split.encode_nodes, "MiniMaxH3ReferenceToVideo"), (&split.sample_nodes, "EmptyMiniMaxH3LatentAV")] {
+            let input = &by_class(nodes, kind)[0]["inputs"];
+            assert_eq!(input["width"], 704);
+            assert_eq!(input["height"], 416);
+        }
+        p["items"][0]["name"] = json!("a.png");
+        assert!(build(&p, &dir(), 0).is_err());
+    }
+
+    #[test]
+    fn motion_end_is_on_last_visible_frame() {
+        let mut p = board(json!([{"kind":"image","use":"motion_end","name":"b.png"}]));
+        assert!(build(&p, &dir(), 0).is_err());
+        for _ in 0..22 {
+            p["items"].as_array_mut().unwrap().push(json!({"kind":"image","use":"motion","name":"a.png"}));
+        }
+        for (secs, idx) in [(5, 141), (14, 357)] {
+            p["seconds"] = json!(secs);
+            let split = build_split(&p, &dir(), 0, "closing", true).unwrap();
+            let (normal, _) = build(&p, &dir(), 0).unwrap();
+            for n in [&normal, &split.sample_nodes] {
+                let end = &node(n, &by_class(n, "BasicGuider")[0]["inputs"]["conditioning"])["inputs"];
+                assert_eq!(end["frame_idx"], idx);
+                assert_eq!(node(n, &end["image"])["inputs"]["image"], "b.png");
+                assert_eq!(node(n, &end["positive"])["inputs"]["frame_idx"], 0);
+                assert_eq!(by_class(n, "MiniMaxH3AddGuide").len(), 2);
+            }
+        }
+        p["items"].as_array_mut().unwrap().push(json!({"kind":"image","use":"motion_end","name":"b.png"}));
+        assert!(build(&p, &dir(), 0).is_err());
+    }
+
+    #[test]
+    fn film_split_keeps_guides_and_reference_order() {
+        let mut p = board(json!([
+            {"kind":"image","name":"a.png","use":"anchor","secs":0},
+            {"kind":"image","name":"b.png","use":"anchor","secs":-1},
+            {"kind":"image","name":"tall.png","use":"ref"},
+            {"kind":"image","name":"room.png","use":"ref"}
+        ]));
+        p["prompt"] = json!("<Picture 3> and <Picture 4>");
+        p["seed"] = json!(778);
+        let sp = build_split(&p, &dir(), 0, "film_refs", true).unwrap();
+        let n = &sp.sample_nodes;
+        let encoder = &by_class(&sp.encode_nodes, "MiniMaxH3ReferenceToVideo")[0]["inputs"];
+        let refs = &by_class(n, "AnimaH3AddRefLatents")[0]["inputs"];
+        for (i, name) in ["a.png", "b.png", "tall.png", "room.png"].iter().enumerate() {
+            assert_eq!(node(&sp.encode_nodes, &encoder[format!("ref_images.ref_image_{i}")])["inputs"]["image"], *name);
+            assert_eq!(node(n, &refs[format!("image_{}", i + 1)])["inputs"]["image"], *name);
+        }
+        let positive = &by_class(n, "BasicGuider")[0]["inputs"]["conditioning"];
+        let last = &node(n, positive)["inputs"];
+        let first = &node(n, &last["positive"])["inputs"];
+        assert_eq!(last["frame_idx"], -1);
+        assert_eq!(first["frame_idx"], 0);
+        assert_eq!(node(n, &first["positive"])["class_type"], "AnimaH3AddRefLatents");
+        assert_eq!(by_class(n, "RandomNoise")[0]["inputs"]["noise_seed"], 778);
+        assert!(build_split(&p, &dir(), 0, "film_refs", false).is_err());
     }
 
     #[test]

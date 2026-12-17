@@ -17,6 +17,7 @@ pub async fn info(State(app): State<Shared>) -> ApiResult {
     ok(json!({
         "ok": true,
         "engine": "tela",
+        "busy": super::api_film_tela::busy(),
         "exe": exe.display().to_string(),
         "exe_exists": exe.is_file(),
         "models": tela::models(&app.paths).display().to_string(),
@@ -95,8 +96,13 @@ pub async fn render(State(app): State<Shared>, Body(b): Body) -> ApiResult {
         "height": height,
         "frames": frame_count,
     });
-    let id = tela::new_job(&params, width, height, frame_count, steps);
-    app.db.add_job(&id, &params, &info).map_err(|e| bad(e.to_string()))?;
+    let id = super::api_film_tela::reserve_local(|| {
+        tela::new_job(&params, width, height, frame_count, steps)
+    })?;
+    if let Err(e) = app.db.add_job(&id, &params, &info) {
+        tela::fail(&id, &e.to_string());
+        return Err(bad(e.to_string()));
+    }
     let worker = app.clone();
     let job_id = id.clone();
     tokio::spawn(async move { run_job(worker, job_id).await });
@@ -145,6 +151,9 @@ pub async fn save(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     let job = tela::job(&id).ok_or_else(|| bad("沒有這支任務"))?;
     if job["status"] != json!("done") {
         return Err(bad("這支還沒做完"));
+    }
+    if let Some(image_id) = job["saved"].as_i64() {
+        return ok(json!({ "ok": true, "id": image_id }));
     }
     let src = tela::out_path(&id).ok_or_else(|| bad("找不到成品檔"))?;
     let stem = src
@@ -195,8 +204,12 @@ pub async fn save(State(app): State<Shared>, Body(b): Body) -> ApiResult {
 }
 
 /// POST /api/tela/stop：停掉目前這支（tela 沒有取消 API，只能關掉 serve）
-pub async fn stop() -> ApiResult {
-    for id in tela::running() {
+pub async fn stop(Query(q): Query<HashMap<String, String>>) -> ApiResult {
+    let running = tela::running();
+    if q.get("job").is_some_and(|id| !running.contains(id)) {
+        return Err(bad("這支任務沒有在執行"));
+    }
+    for id in running {
         tela::fail(&id, "使用者停止");
     }
     tela::stop();
@@ -205,6 +218,9 @@ pub async fn stop() -> ApiResult {
 
 /// POST /api/tela/idle：讓引擎放掉 VRAM（模型留在主機記憶體，下次快）
 pub async fn idle() -> ApiResult {
+    if !tela::running().is_empty() {
+        return Err(bad("拍攝中，請先停止或等完成"));
+    }
     let v = tela::free_vram().await;
     ok(json!({ "ok": true, "tela": v }))
 }
