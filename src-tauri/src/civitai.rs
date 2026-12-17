@@ -314,22 +314,10 @@ impl Civitai {
             .take(40)
             .cloned()
             .collect();
-        let imgs: Vec<&Value> = v["images"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|i| is_image(i))
-            .collect();
-        // 封面：尺度最低的那張（跟下載時挑預覽圖一樣的規則）
-        let pick = imgs
-            .iter()
-            .min_by_key(|i| i.get("nsfwLevel").and_then(Value::as_i64).unwrap_or(1));
-        let cover = pick
-            .and_then(|i| i.get("url").and_then(Value::as_str))
-            .map(|u| img_small(u, 640));
-        let cover_nsfw = pick
-            .and_then(|i| i.get("nsfwLevel").and_then(Value::as_i64))
-            .unwrap_or(1);
+        // 綁定只接受圖片。沿用下載中心的排序，避免只有影片的版本被當成圖片下載。
+        let (pick, _) = crate::lora_cover::media::civitai_gallery(&v);
+        let cover = pick["url"].as_str().filter(|_| pick["type"] != "video");
+        let cover_nsfw = pick["nsfw"].as_i64().unwrap_or(1);
         // 說明：版本自己寫的優先，沒有就用模型頁的（C 站給的是 HTML，這裡轉成純文字）
         let desc = match (
             v["description"].as_str().filter(|s| !s.trim().is_empty()),
